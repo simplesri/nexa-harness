@@ -1,0 +1,191 @@
+import { describe, expect, it } from "vitest";
+import {
+  publisherConfigSchema,
+  recommendedModelsSchema,
+  resolveEffectiveSettings,
+  resolveRecommendedModels,
+} from "./configuration.js";
+
+const publisher = {
+  schemaVersion: 1,
+  defaultProviderId: "deepseek",
+  defaultModel: "deepseek-chat",
+  defaultTemperature: 0.2,
+  maxOutputTokens: 2048,
+  providers: [
+    {
+      id: "deepseek",
+      name: "DeepSeek",
+      adapter: "deepseek",
+      defaultModel: "deepseek-chat",
+      requiresApiKey: true,
+      supportsCustomBaseUrl: false,
+      supportsModelDiscovery: true,
+    },
+    {
+      id: "openai-compatible",
+      name: "OpenAI-compatible",
+      adapter: "openai-compatible",
+      defaultModel: "gpt-4o-mini",
+      requiresApiKey: true,
+      supportsCustomBaseUrl: true,
+      supportsModelDiscovery: true,
+    },
+  ],
+} as const;
+
+describe("resolveEffectiveSettings", () => {
+  it("applies user choices while preserving the provider's registered adapter", () => {
+    const settings = resolveEffectiveSettings(publisher, {
+      schemaVersion: 1,
+      providerId: "openai-compatible",
+      modelId: "custom-model",
+      temperature: 0.7,
+      maxOutputTokens: 4096,
+      endpointOverrides: { "openai-compatible": "https://api.example.com/v1" },
+    });
+
+    expect(settings).toMatchObject({
+      provider: {
+        id: "openai-compatible",
+        adapter: "openai-compatible",
+        baseUrl: "https://api.example.com/v1",
+      },
+      modelId: "custom-model",
+      temperature: 0.7,
+      maxOutputTokens: 4096,
+    });
+  });
+
+  it("rejects non-loopback HTTP endpoints and unknown adapters", () => {
+    expect(() =>
+      resolveEffectiveSettings(publisher, {
+        schemaVersion: 1,
+        endpointOverrides: { "openai-compatible": "http://api.example.com/v1" },
+      }),
+    ).toThrow(/HTTPS/u);
+
+    expect(() =>
+      resolveEffectiveSettings(
+        {
+          ...publisher,
+          providers: [{ ...publisher.providers[0], adapter: "arbitrary-code" }],
+        },
+        { schemaVersion: 1 },
+      ),
+    ).toThrow();
+  });
+
+  it("uses a publisher endpoint for named OpenAI-compatible providers", () => {
+    const withXai = {
+      ...publisher,
+      providers: [
+        ...publisher.providers,
+        {
+          id: "xai",
+          name: "xAI",
+          adapter: "openai-compatible",
+          defaultBaseUrl: "https://api.x.ai/v1",
+          defaultModel: "grok-4",
+          requiresApiKey: true,
+          supportsCustomBaseUrl: false,
+          supportsModelDiscovery: true,
+        },
+      ],
+    };
+    const settings = resolveEffectiveSettings(withXai, {
+      schemaVersion: 1,
+      providerId: "xai",
+    });
+    expect(settings.provider.baseUrl).toBe("https://api.x.ai/v1");
+    expect(settings.modelId).toBe("grok-4");
+
+    expect(() =>
+      resolveEffectiveSettings(withXai, {
+        schemaVersion: 1,
+        providerId: "xai",
+        endpointOverrides: { xai: "https://elsewhere.example/v1" },
+      }),
+    ).toThrow(/custom endpoint/u);
+  });
+
+  it("rejects unsafe or misassigned publisher provider endpoints", () => {
+    const named = {
+      id: "acme",
+      name: "Acme",
+      adapter: "openai-compatible",
+      defaultModel: "acme-1",
+      requiresApiKey: true,
+      supportsCustomBaseUrl: false,
+      supportsModelDiscovery: false,
+    };
+    for (const provider of [
+      { ...named, defaultBaseUrl: "http://api.acme.test/v1" },
+      { ...named, defaultBaseUrl: "https://key@api.acme.test/v1" },
+      { ...named, adapter: "deepseek" },
+      { ...publisher.providers[0], defaultBaseUrl: "https://api.acme.test" },
+    ]) {
+      expect(
+        publisherConfigSchema.safeParse({
+          ...publisher,
+          providers: [publisher.providers[0], provider],
+        }).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("resolveRecommendedModels", () => {
+  const config = publisherConfigSchema.parse(publisher);
+
+  it("combines publisher and user suggestions by provider and identity", () => {
+    const models = resolveRecommendedModels(
+      config,
+      {
+        schemaVersion: 1,
+        models: [
+          { providerId: "deepseek", id: "a", displayName: "A" },
+          { providerId: "deepseek", id: "b", displayName: "B" },
+          { providerId: "unknown", id: "x", displayName: "X" },
+        ],
+      },
+      {
+        schemaVersion: 1,
+        models: [
+          { providerId: "deepseek", id: "a", displayName: "A (mine)" },
+          { providerId: "deepseek", id: "b", displayName: "B", hidden: true },
+          { providerId: "openai-compatible", id: "c", displayName: "C" },
+        ],
+      },
+    );
+    expect(models).toEqual({
+      deepseek: [{ id: "a", displayName: "A (mine)" }],
+      "openai-compatible": [{ id: "c", displayName: "C" }],
+    });
+  });
+
+  it("passes through a declared context window and rejects implausible ones", () => {
+    const catalog = {
+      schemaVersion: 1,
+      models: [
+        {
+          providerId: "deepseek",
+          id: "a",
+          displayName: "A",
+          contextWindowTokens: 1_000_000,
+        },
+      ],
+    } as const;
+    expect(resolveRecommendedModels(config, catalog, undefined)).toEqual({
+      deepseek: [{ id: "a", displayName: "A", contextWindowTokens: 1_000_000 }],
+    });
+    for (const contextWindowTokens of [0, 12.5, 1e9]) {
+      expect(
+        recommendedModelsSchema.safeParse({
+          ...catalog,
+          models: [{ ...catalog.models[0], contextWindowTokens }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+});

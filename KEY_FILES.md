@@ -1,0 +1,83 @@
+# Key Files
+
+Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.md) for classes, methods and functions.
+
+## Product and phase documentation
+
+- [AGENTS.md](AGENTS.md) — repository instructions, phase workflow, privacy and testing requirements.
+- [README.md](README.md) — setup, development checks, current capability boundary and data locations.
+- [Architecture design](DOCS/DESIGN/ARCHITECTURE/NexaRuntime-Final-Architecture-Design.md) — target runtime and acceptance criteria.
+- [Logging foundation](DOCS/DESIGN/LOGGING/Nexa-Harness-Phase-1-Logging-and-Instrumentation.md) and [execution watcher](DOCS/DESIGN/LOGGING/Nexa-Harness-Phase-2-Visual-Execution-and-Advanced-Observability.md) — diagnostics, event and projection requirements.
+- [Implementation roadmap](DOCS/ROADMAPS/Nexa-Coding-Assistant-Roadmap.md) — phase scope and current checkpoint.
+- [Deferred design inventory](DOCS/DIFFERED/Nexa-Design-Deferred-Items.md) — cross-check of design topics and future work.
+- [Development logs](DOCS/DEV_LOG/) — phase/slice history and exact validation results.
+
+## Workspace and build
+
+- [Extension launch configuration](.vscode/launch.json) and [pre-launch build task](.vscode/tasks.json) — start an Extension Development Host with the workspace build.
+- [package.json](package.json) — workspace scripts and shared tooling.
+- [pnpm-workspace.yaml](pnpm-workspace.yaml) — workspace package registration and build-script policy.
+- [tsconfig.base.json](tsconfig.base.json) — shared TypeScript safety settings.
+- [eslint.config.mjs](eslint.config.mjs) — workspace lint configuration.
+
+## Runtime and contracts — `packages/runtime`
+
+- [index.ts](packages/runtime/src/index.ts) — runtime public exports.
+- [protocol.ts](packages/runtime/src/protocol.ts) — validated, versioned host/webview event schemas.
+- [profiles.ts](packages/runtime/src/profiles.ts) — Ask/Plan prompt-profile instructions pinned per turn.
+- [profiles.test.ts](packages/runtime/src/profiles.test.ts) — Ask/Plan profile safety and output-shape tests.
+- [chat.ts](packages/runtime/src/chat.ts) — LangChain provider adapters and stream normalization.
+- [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution.
+- [settings.ts](packages/runtime/src/settings.ts) — shared numeric setting bounds/descriptors, validation and settings search used by schemas, protocol and UI.
+- [history.test.ts](packages/runtime/src/history.test.ts) — history/settings protocol bounds, setting helpers and history event registration.
+- [telemetry.ts](packages/runtime/src/telemetry.ts) — strict metadata-only projection boundary.
+- [evaluation.ts](packages/runtime/src/evaluation.ts) — deterministic, versioned run-lifecycle evaluation.
+
+### Observability — `packages/runtime/src/observability`
+
+- [levels.ts](packages/runtime/src/observability/levels.ts) — log levels, logging settings schema, `parseLoggingConfig`, per-sink/module routing and the temporary diagnostics override.
+- [events.ts](packages/runtime/src/observability/events.ts) — event registry, envelope/health schemas and allowlisted event payload and log fields.
+- [instrumentation.ts](packages/runtime/src/observability/instrumentation.ts) — operation lifecycle tracking and AsyncLocalStorage correlation.
+- [collector.ts](packages/runtime/src/observability/collector.ts) — sequenced in-memory event collector, ring buffer, dedupe and gap reporting.
+- [projection.ts](packages/runtime/src/observability/projection.ts) — browser-safe operation projection for the inspector.
+- [observability.test.ts](packages/runtime/src/observability.test.ts) — event, collector, projection and config regressions.
+
+## VS Code extension host — `apps/vscode-extension`
+
+- [extension.ts](apps/vscode-extension/src/extension.ts) — activation, commands, panel registration and project-root changes.
+- [chatHost.ts](apps/vscode-extension/src/chatHost.ts) — shared host-owned chat/session state, streaming, cancellation and webview bridge.
+- [configurationService.ts](apps/vscode-extension/src/configurationService.ts) — publisher sync, user settings, model discovery and SecretStorage.
+- [sessionStore.ts](apps/vscode-extension/src/sessionStore.ts) — SQLite schema v2, migrations, recovery, transactional run persistence, history search/paging, export data and delete.
+- [historyExport.ts](apps/vscode-extension/src/historyExport.ts) — Markdown/JSON conversation export and Windows-safe export file names.
+- [workspaceLinks.ts](apps/vscode-extension/src/workspaceLinks.ts) — resolves chat file references to real files inside the project (symlink/junction safe).
+- [workspaceFiles.ts](apps/vscode-extension/src/workspaceFiles.ts) — bounded user-selected file reads and root-only exclusive new-file creation.
+- [project.ts](apps/vscode-extension/src/project.ts) — multi-root selection and project/user storage scopes.
+- [logging.ts](apps/vscode-extension/src/logging.ts) — scoped Pino logging service: per-sink routing, allowlisted fields, output channels, contained datetime-prefixed project JSONL, rotation and pruning.
+- [observability.ts](apps/vscode-extension/src/observability.ts) — composes collector, instrumentation, logging and the SQLite sink; serves inspector log queries.
+- [databaseSink.ts](apps/vscode-extension/src/databaseSink.ts) — bounded, batched queue to the SQLite worker with health, backoff and shutdown drain.
+- [observabilityWorker.ts](apps/vscode-extension/src/observabilityWorker.ts) — worker-thread SQLite schema, writes, retention and keyset log queries.
+- [logging.test.ts](apps/vscode-extension/src/logging.test.ts) and [observability.test.ts](apps/vscode-extension/src/observability.test.ts) — canary privacy, routing, overrides, project scoping, pruning, junction containment, SQLite paging/correlation and worker failure.
+- [build.mjs](apps/vscode-extension/build.mjs) — extension-host and observability-worker bundle configuration.
+- [SessionStore tests](apps/vscode-extension/src/sessionStore.test.ts) and [project tests](apps/vscode-extension/src/project.test.ts) — persistence, history search/paging/delete, migration, recovery and scope regressions.
+- [historyExport tests](apps/vscode-extension/src/historyExport.test.ts) and [workspaceLinks tests](apps/vscode-extension/src/workspaceLinks.test.ts) — export format and file-reference containment.
+- [workspaceFiles tests](apps/vscode-extension/src/workspaceFiles.test.ts) — traversal/junction reads, symlink collisions, exclusive concurrent creation, file-name rules and Mermaid/code artifact extraction.
+
+## Webview UI — `apps/webview`
+
+- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/settings/diagnostics React experience, earlier-message paging, notices and searchable settings.
+- [History.tsx](apps/webview/src/History.tsx) — conversation and prompt history: search, paging, open, reuse, export and delete.
+- [MessageContent.tsx](apps/webview/src/MessageContent.tsx) — message text with clickable workspace file references; detection lives in [fileReferences.ts](apps/webview/src/fileReferences.ts).
+- [TurnParts.tsx](apps/webview/src/TurnParts.tsx) — copy icons, per-section reply rendering (`ReplyContent`) and the always-visible, scrollable reasoning block.
+- [replySections.ts](apps/webview/src/replySections.ts) — splits a reply into heading sections and code blocks for per-section copy.
+- [turnSummary.ts](apps/webview/src/turnSummary.ts) and [its tests](apps/webview/src/turnSummary.test.ts) — the grey per-reply summary line (duration, tokens, lines, code blocks, files referenced).
+- [types.ts](apps/webview/src/types.ts) — webview configuration state types.
+- [UsageStrip.tsx](apps/webview/src/UsageStrip.tsx) — model-strip items after **Change**: DeepSeek billing and conversation tokens.
+- [deepseekBilling.ts](apps/webview/src/deepseekBilling.ts) and [its tests](apps/webview/src/deepseekBilling.test.ts) — DeepSeek peak/off-peak schedule, ported from Flex Chat and corrected for daylight saving time.
+- [Diagnostics.tsx](apps/webview/src/Diagnostics.tsx) — live inspector: sink health, execution events, event detail and paged log search.
+- [ErrorBoundary.tsx](apps/webview/src/ErrorBoundary.tsx) — render-failure recovery and safe client diagnostics.
+- [bridge.ts](apps/webview/src/bridge.ts) — validated VS Code message bridge and browser-safe diagnostic reporting.
+- [styles.css](apps/webview/src/styles.css) — VS Code theme-aware and accessible styling.
+- [Vite configuration](apps/webview/vite.config.ts) — webview build output, runtime protocol boundary and build number/timestamp constants.
+- [build-info.d.ts](apps/webview/src/build-info.d.ts) — types for the injected build constants shown in the status bar.
+- [Playwright config](apps/webview/playwright.config.ts), [chat smoke test](apps/webview/e2e/chat.spec.ts) and [diagnostics inspector test](apps/webview/e2e/diagnostics.spec.ts) and [history/settings test](apps/webview/e2e/history.spec.ts) — browser-level UI coverage with a fake host.
+- [phase4.spec.ts](apps/webview/e2e/phase4.spec.ts) — Ask/Plan selection, shared attachment action, generated-artifact requests, pinned layout, the usage/billing strip, New chat reset and the N empty-state mark, and reasoning visibility, copy icons and the reply summary.

@@ -1,0 +1,863 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import {
+  MAX_PROMPT_PREVIEW_CHARS,
+  MAX_SESSION_TITLE_CHARS,
+  type ConversationMessage,
+  type HistoryPrompt,
+  type HistorySession,
+  type PromptCursor,
+  type SessionCursor,
+  type SessionUsage,
+} from "@nexa-harness/runtime";
+
+export const HISTORY_SCHEMA_VERSION = 3;
+
+export type StoredRunEvent =
+  | {
+      readonly type: "run.started";
+      readonly runId: string;
+      readonly providerId: string;
+      readonly modelId: string;
+      readonly configDigest: string;
+    }
+  | {
+      readonly type: "run.finished";
+      readonly runId: string;
+      readonly durationMs?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+    }
+  | {
+      readonly type: "run.failed";
+      readonly runId: string;
+      readonly errorCode: string;
+      readonly durationMs?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+    }
+  | {
+      readonly type: "run.cancelled";
+      readonly runId: string;
+      readonly durationMs?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+    };
+
+export interface StoredEvent {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly sequence: number;
+  readonly type: StoredRunEvent["type"];
+  readonly schemaVersion: 1;
+  readonly createdAt: string;
+  readonly metadata: Readonly<Record<string, string | number>>;
+}
+
+export interface SessionSummary {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly title: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface HistoryPage<T, C> {
+  readonly items: readonly T[];
+  readonly next?: C;
+}
+
+export interface MessagePage {
+  readonly messages: readonly ConversationMessage[];
+  readonly hasEarlier: boolean;
+}
+
+export interface SessionExport {
+  readonly session: SessionSummary;
+  readonly messages: readonly ConversationMessage[];
+}
+
+export const MEMORY_DATABASE = ":memory:";
+
+export class SessionStore {
+  readonly #database: DatabaseSync;
+  readonly persistent: boolean;
+
+  constructor(databasePath: string) {
+    this.persistent = databasePath !== MEMORY_DATABASE;
+    if (this.persistent) mkdirSync(dirname(databasePath), { recursive: true });
+    const database = new DatabaseSync(databasePath, { timeout: 5_000 });
+    this.#database = database;
+    try {
+      database.exec("PRAGMA busy_timeout = 5000");
+      database.exec("PRAGMA journal_mode = WAL");
+      database.exec("PRAGMA foreign_keys = ON");
+      // Deleted history is overwritten rather than left in free pages.
+      database.exec("PRAGMA secure_delete = ON");
+      this.#checkDatabase();
+      this.#migrate();
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  }
+
+  createSession(
+    workspaceId: string,
+    now = new Date().toISOString(),
+  ): SessionSummary {
+    const session: SessionSummary = {
+      id: randomUUID(),
+      workspaceId,
+      title: "New chat",
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#database
+      .prepare(
+        `
+      INSERT INTO sessions (id, workspace_id, title, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `,
+      )
+      .run(
+        session.id,
+        session.workspaceId,
+        session.title,
+        session.createdAt,
+        session.updatedAt,
+      );
+    return session;
+  }
+
+  latestSession(workspaceId: string): SessionSummary | undefined {
+    const row = this.#database
+      .prepare(
+        `
+      SELECT id, workspace_id, title, created_at, updated_at
+      FROM sessions
+      WHERE workspace_id = ?
+      ORDER BY updated_at DESC, created_at DESC
+      LIMIT 1
+    `,
+      )
+      .get(workspaceId);
+    return row === undefined ? undefined : sessionFromRow(row);
+  }
+
+  getSession(
+    workspaceId: string,
+    sessionId: string,
+  ): SessionSummary | undefined {
+    const row = this.#database
+      .prepare(
+        `
+      SELECT id, workspace_id, title, created_at, updated_at
+      FROM sessions
+      WHERE id = ? AND workspace_id = ?
+    `,
+      )
+      .get(sessionId, workspaceId);
+    return row === undefined ? undefined : sessionFromRow(row);
+  }
+
+  /** Lists non-empty sessions, newest first, matching titles or message text. */
+  searchSessions(
+    workspaceId: string,
+    options: {
+      readonly query: string;
+      readonly before?: SessionCursor;
+      readonly limit: number;
+    },
+  ): HistoryPage<HistorySession, SessionCursor> {
+    const pattern = likePattern(options.query);
+    const rows = this.#database
+      .prepare(
+        `
+      SELECT s.id, s.title, s.created_at, s.updated_at,
+        (SELECT COUNT(*) FROM messages c WHERE c.session_id = s.id) AS message_count
+      FROM sessions s
+      WHERE s.workspace_id = ?
+        AND EXISTS (SELECT 1 FROM messages e WHERE e.session_id = s.id)
+        AND (? IS NULL OR s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))
+        AND (? IS NULL
+          OR s.title LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM messages m
+            WHERE m.session_id = s.id AND m.content LIKE ? ESCAPE '\\'
+          ))
+      ORDER BY s.updated_at DESC, s.id DESC
+      LIMIT ?
+    `,
+      )
+      .all(
+        workspaceId,
+        options.before?.updatedAt ?? null,
+        options.before?.updatedAt ?? null,
+        options.before?.updatedAt ?? null,
+        options.before?.id ?? null,
+        pattern,
+        pattern,
+        pattern,
+        options.limit + 1,
+      );
+    const items = rows.slice(0, options.limit).map((row) => ({
+      id: stringColumn(row, "id"),
+      title: stringColumn(row, "title").slice(0, MAX_SESSION_TITLE_CHARS),
+      createdAt: stringColumn(row, "created_at"),
+      updatedAt: stringColumn(row, "updated_at"),
+      messageCount: numberColumn(row, "message_count"),
+    }));
+    const last = items.at(-1);
+    return rows.length > options.limit && last !== undefined
+      ? { items, next: { updatedAt: last.updatedAt, id: last.id } }
+      : { items };
+  }
+
+  /** Lists accepted user prompts across this workspace's sessions. */
+  searchPrompts(
+    workspaceId: string,
+    options: {
+      readonly query: string;
+      readonly before?: PromptCursor;
+      readonly limit: number;
+    },
+  ): HistoryPage<HistoryPrompt, PromptCursor> {
+    const pattern = likePattern(options.query);
+    const rows = this.#database
+      .prepare(
+        `
+      SELECT m.id, m.session_id, m.created_at, s.title,
+        substr(m.content, 1, ?) AS preview,
+        length(m.content) AS content_length
+      FROM messages m
+      JOIN sessions s ON s.id = m.session_id
+      WHERE s.workspace_id = ?
+        AND m.role = 'user'
+        AND (? IS NULL OR m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+        AND (? IS NULL OR m.content LIKE ? ESCAPE '\\')
+      ORDER BY m.created_at DESC, m.id DESC
+      LIMIT ?
+    `,
+      )
+      .all(
+        MAX_PROMPT_PREVIEW_CHARS,
+        workspaceId,
+        options.before?.createdAt ?? null,
+        options.before?.createdAt ?? null,
+        options.before?.createdAt ?? null,
+        options.before?.id ?? null,
+        pattern,
+        pattern,
+        options.limit + 1,
+      );
+    const items = rows.slice(0, options.limit).map((row) => ({
+      messageId: stringColumn(row, "id"),
+      sessionId: stringColumn(row, "session_id"),
+      sessionTitle: stringColumn(row, "title").slice(
+        0,
+        MAX_SESSION_TITLE_CHARS,
+      ),
+      preview: stringColumn(row, "preview"),
+      truncated: numberColumn(row, "content_length") > MAX_PROMPT_PREVIEW_CHARS,
+      createdAt: stringColumn(row, "created_at"),
+    }));
+    const last = items.at(-1);
+    return rows.length > options.limit && last !== undefined
+      ? { items, next: { createdAt: last.createdAt, id: last.messageId } }
+      : { items };
+  }
+
+  /** Returns the latest messages before an optional message, oldest first. */
+  pageMessages(
+    sessionId: string,
+    options: { readonly beforeMessageId?: string; readonly limit: number },
+  ): MessagePage {
+    let beforeOrdinal = Number.MAX_SAFE_INTEGER;
+    if (options.beforeMessageId !== undefined) {
+      const anchor = this.#database
+        .prepare("SELECT ordinal FROM messages WHERE id = ? AND session_id = ?")
+        .get(options.beforeMessageId, sessionId);
+      if (anchor === undefined) return { messages: [], hasEarlier: false };
+      beforeOrdinal = numberColumn(anchor, "ordinal");
+    }
+    const rows = this.#database
+      .prepare(
+        `
+      SELECT id, role, content, created_at, model_id,
+        input_tokens, output_tokens, duration_ms
+      FROM messages
+      WHERE session_id = ? AND ordinal < ?
+      ORDER BY ordinal DESC
+      LIMIT ?
+    `,
+      )
+      .all(sessionId, beforeOrdinal, options.limit + 1);
+    return {
+      messages: rows.slice(0, options.limit).reverse().map(messageFromRow),
+      hasEarlier: rows.length > options.limit,
+    };
+  }
+
+  /** Returns the full text of an accepted user prompt in this workspace. */
+  getPrompt(workspaceId: string, messageId: string): string | undefined {
+    const row = this.#database
+      .prepare(
+        `
+      SELECT m.content
+      FROM messages m
+      JOIN sessions s ON s.id = m.session_id
+      WHERE m.id = ? AND m.role = 'user' AND s.workspace_id = ?
+    `,
+      )
+      .get(messageId, workspaceId);
+    return row === undefined ? undefined : stringColumn(row, "content");
+  }
+
+  getMessage(
+    sessionId: string,
+    messageId: string,
+  ): ConversationMessage | undefined {
+    const row = this.#database
+      .prepare(
+        `
+      SELECT id, role, content, created_at, model_id,
+        input_tokens, output_tokens, duration_ms
+      FROM messages
+      WHERE id = ? AND session_id = ?
+    `,
+      )
+      .get(messageId, sessionId);
+    return row === undefined ? undefined : messageFromRow(row);
+  }
+
+  exportSession(
+    workspaceId: string,
+    sessionId: string,
+  ): SessionExport | undefined {
+    const session = this.getSession(workspaceId, sessionId);
+    if (session === undefined) return undefined;
+    return { session, messages: this.listMessages(sessionId) };
+  }
+
+  /** Deletes a session with its messages and run records; false if absent. */
+  deleteSession(workspaceId: string, sessionId: string): boolean {
+    return this.#transaction(() => {
+      const result = this.#database
+        .prepare("DELETE FROM sessions WHERE id = ? AND workspace_id = ?")
+        .run(sessionId, workspaceId);
+      return Number(result.changes) > 0;
+    });
+  }
+
+  listMessages(sessionId: string): readonly ConversationMessage[] {
+    const rows = this.#database
+      .prepare(
+        `
+      SELECT id, role, content, created_at, model_id,
+        input_tokens, output_tokens, duration_ms
+      FROM messages
+      WHERE session_id = ?
+      ORDER BY ordinal ASC
+    `,
+      )
+      .all(sessionId);
+    return rows.map(messageFromRow);
+  }
+
+  appendMessage(
+    sessionId: string,
+    message: ConversationMessage,
+    usage?: { readonly inputTokens?: number; readonly outputTokens?: number },
+  ): void {
+    this.#transaction(() => this.#insertMessage(sessionId, message, usage));
+  }
+
+  startTurn(
+    sessionId: string,
+    message: ConversationMessage,
+    event: Extract<StoredRunEvent, { readonly type: "run.started" }>,
+  ): void {
+    this.#transaction(() => {
+      this.#insertMessage(sessionId, message);
+      this.#insertRunEvent(sessionId, event, new Date().toISOString());
+    });
+  }
+
+  finishTurn(
+    sessionId: string,
+    message: ConversationMessage,
+    usage: { readonly inputTokens?: number; readonly outputTokens?: number },
+    event: Extract<StoredRunEvent, { readonly type: "run.finished" }>,
+  ): void {
+    this.#transaction(() => {
+      this.#insertMessage(sessionId, message, usage);
+      this.#insertRunEvent(sessionId, event, new Date().toISOString());
+    });
+  }
+
+  appendRunEvent(
+    sessionId: string,
+    event: StoredRunEvent,
+    createdAt = new Date().toISOString(),
+  ): StoredEvent {
+    return this.#transaction(() =>
+      this.#insertRunEvent(sessionId, event, createdAt),
+    );
+  }
+
+  listRunEvents(sessionId: string): readonly StoredEvent[] {
+    const rows = this.#database
+      .prepare(
+        `
+      SELECT session_id, run_id, sequence, schema_version, type, created_at, metadata_json
+      FROM run_events
+      WHERE session_id = ?
+      ORDER BY sequence ASC
+    `,
+      )
+      .all(sessionId);
+    return rows.map((row) => {
+      const metadata = parseMetadata(stringColumn(row, "metadata_json"));
+      return {
+        sessionId: stringColumn(row, "session_id"),
+        runId: stringColumn(row, "run_id"),
+        sequence: numberColumn(row, "sequence"),
+        schemaVersion: 1,
+        type: eventTypeColumn(row),
+        createdAt: stringColumn(row, "created_at"),
+        metadata,
+      };
+    });
+  }
+
+  /**
+   * Totals provider-reported usage for a conversation from its durable run
+   * records. Turns that reported nothing are counted, never estimated.
+   */
+  sessionUsage(sessionId: string): SessionUsage {
+    const started = new Map<string, { providerId: string; modelId: string }>();
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let reportedTurns = 0;
+    let unreportedTurns = 0;
+    let context: SessionUsage["context"];
+    for (const event of this.listRunEvents(sessionId)) {
+      const {
+        providerId,
+        modelId,
+        inputTokens: input,
+        outputTokens: output,
+      } = event.metadata;
+      if (event.type === "run.started") {
+        if (typeof providerId === "string" && typeof modelId === "string") {
+          started.set(event.runId, { providerId, modelId });
+        }
+        continue;
+      }
+      const reportedInput = typeof input === "number" ? input : undefined;
+      const reportedOutput = typeof output === "number" ? output : undefined;
+      if (reportedInput === undefined && reportedOutput === undefined) {
+        unreportedTurns += 1;
+        continue;
+      }
+      reportedTurns += 1;
+      inputTokens += reportedInput ?? 0;
+      outputTokens += reportedOutput ?? 0;
+      const run = started.get(event.runId);
+      if (
+        event.type === "run.finished" &&
+        reportedInput !== undefined &&
+        run !== undefined
+      ) {
+        context = { tokens: reportedInput + (reportedOutput ?? 0), ...run };
+      }
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      reportedTurns,
+      unreportedTurns,
+      ...(context === undefined ? {} : { context }),
+    };
+  }
+
+  close(): void {
+    this.#database.close();
+  }
+
+  #checkDatabase(): void {
+    const result = this.#database.prepare("PRAGMA quick_check").get();
+    if (result?.["quick_check"] !== "ok") {
+      throw new Error("SQLite history database failed its integrity check.");
+    }
+  }
+
+  #migrate(): void {
+    const version = this.#database.prepare("PRAGMA user_version").get()?.[
+      "user_version"
+    ];
+    if (typeof version !== "number" || version > HISTORY_SCHEMA_VERSION) {
+      throw new Error(
+        `Unsupported history schema version: ${String(version)}.`,
+      );
+    }
+    if (version === HISTORY_SCHEMA_VERSION) return;
+    this.#transaction(() => {
+      this.#database.exec(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sessions_workspace_updated
+        ON sessions (workspace_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        model_id TEXT,
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        duration_ms INTEGER,
+        UNIQUE (session_id, ordinal)
+      );
+      CREATE TABLE IF NOT EXISTS run_events (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        schema_version INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        metadata_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, sequence)
+      );
+      CREATE INDEX IF NOT EXISTS messages_role_created
+        ON messages (role, created_at DESC, id DESC);
+    `);
+      // Version 3 added per-turn duration to databases created before it.
+      if (!this.#hasColumn("messages", "duration_ms")) {
+        this.#database.exec(
+          "ALTER TABLE messages ADD COLUMN duration_ms INTEGER",
+        );
+      }
+      this.#database.exec(`PRAGMA user_version = ${HISTORY_SCHEMA_VERSION}`);
+    });
+  }
+
+  #hasColumn(table: string, column: string): boolean {
+    return this.#database
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .some((row) => row["name"] === column);
+  }
+
+  #nextOrdinal(sessionId: string): number {
+    const row = this.#database
+      .prepare(
+        "SELECT COALESCE(MAX(ordinal), 0) + 1 AS next FROM messages WHERE session_id = ?",
+      )
+      .get(sessionId);
+    return numberColumn(row ?? {}, "next");
+  }
+
+  #nextEventSequence(sessionId: string): number {
+    const row = this.#database
+      .prepare(
+        "SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM run_events WHERE session_id = ?",
+      )
+      .get(sessionId);
+    return numberColumn(row ?? {}, "next");
+  }
+
+  #insertMessage(
+    sessionId: string,
+    message: ConversationMessage,
+    usage?: { readonly inputTokens?: number; readonly outputTokens?: number },
+  ): void {
+    const nextOrdinal = this.#nextOrdinal(sessionId);
+    this.#database
+      .prepare(
+        `
+      INSERT INTO messages
+        (id, session_id, ordinal, role, content, created_at, model_id, input_tokens, output_tokens, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+      )
+      .run(
+        message.id,
+        sessionId,
+        nextOrdinal,
+        message.role,
+        message.content,
+        message.createdAt,
+        message.modelId ?? null,
+        usage?.inputTokens ?? message.inputTokens ?? null,
+        usage?.outputTokens ?? message.outputTokens ?? null,
+        message.durationMs ?? null,
+      );
+    this.#database
+      .prepare("UPDATE sessions SET updated_at = ? WHERE id = ?")
+      .run(message.createdAt, sessionId);
+    if (message.role === "user") {
+      this.#database
+        .prepare(
+          "UPDATE sessions SET title = ? WHERE id = ? AND title = 'New chat'",
+        )
+        .run(message.content.slice(0, 80), sessionId);
+    }
+  }
+
+  #insertRunEvent(
+    sessionId: string,
+    event: StoredRunEvent,
+    createdAt: string,
+  ): StoredEvent {
+    const record: StoredEvent = {
+      sessionId,
+      runId: event.runId,
+      sequence: this.#nextEventSequence(sessionId),
+      type: event.type,
+      schemaVersion: 1,
+      createdAt,
+      metadata: eventMetadata(event),
+    };
+    this.#database
+      .prepare(
+        `
+      INSERT INTO run_events
+        (session_id, run_id, sequence, schema_version, type, created_at, metadata_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `,
+      )
+      .run(
+        record.sessionId,
+        record.runId,
+        record.sequence,
+        record.schemaVersion,
+        record.type,
+        record.createdAt,
+        JSON.stringify(record.metadata),
+      );
+    return record;
+  }
+
+  #transaction<T>(operation: () => T): T {
+    this.#database.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.#database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        this.#database.exec("ROLLBACK");
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "History transaction and rollback both failed.",
+          { cause: rollbackError },
+        );
+      }
+      throw error;
+    }
+  }
+}
+
+export function openSessionStore(databasePath: string): {
+  readonly store: SessionStore;
+  readonly recoveredFrom?: string;
+} {
+  try {
+    return { store: new SessionStore(databasePath) };
+  } catch (error) {
+    if (!isCorruptDatabase(error) || !existsSync(databasePath)) throw error;
+    const recoveredFrom = `${databasePath}.corrupt-${Date.now()}`;
+    renameSync(databasePath, recoveredFrom);
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = `${databasePath}${suffix}`;
+      if (existsSync(sidecar)) renameSync(sidecar, `${recoveredFrom}${suffix}`);
+    }
+    return { store: new SessionStore(databasePath), recoveredFrom };
+  }
+}
+
+function isCorruptDatabase(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /not a database|malformed|integrity check/iu.test(error.message)
+  );
+}
+
+function tokenMetadata(event: {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+}): Readonly<Record<string, number>> {
+  return {
+    ...(event.inputTokens === undefined
+      ? {}
+      : { inputTokens: event.inputTokens }),
+    ...(event.outputTokens === undefined
+      ? {}
+      : { outputTokens: event.outputTokens }),
+  };
+}
+
+function eventMetadata(
+  event: StoredRunEvent,
+): Readonly<Record<string, string | number>> {
+  const duration =
+    event.type === "run.started" || event.durationMs === undefined
+      ? {}
+      : { durationMs: event.durationMs };
+  switch (event.type) {
+    case "run.started":
+      return {
+        providerId: event.providerId,
+        modelId: event.modelId,
+        configDigest: event.configDigest,
+      };
+    case "run.finished":
+    case "run.cancelled":
+      return { ...duration, ...tokenMetadata(event) };
+    case "run.failed":
+      return {
+        errorCode: event.errorCode,
+        ...duration,
+        ...tokenMetadata(event),
+      };
+  }
+}
+
+/** Builds an escaped LIKE pattern, or null when the query is blank. */
+function likePattern(query: string): string | null {
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return null;
+  return `%${trimmed.replace(/[\\%_]/gu, (match) => `\\${match}`)}%`;
+}
+
+function messageFromRow(
+  row: Record<string, SQLOutputValue>,
+): ConversationMessage {
+  const modelId = optionalStringColumn(row, "model_id");
+  const role = roleColumn(row);
+  const turn: Partial<
+    Pick<ConversationMessage, "durationMs" | "inputTokens" | "outputTokens">
+  > = {};
+  if (role === "assistant") {
+    for (const [column, key] of [
+      ["duration_ms", "durationMs"],
+      ["input_tokens", "inputTokens"],
+      ["output_tokens", "outputTokens"],
+    ] as const) {
+      const value = row[column];
+      if (typeof value === "number" && Number.isInteger(value) && value >= 0)
+        turn[key] = value;
+    }
+  }
+  return {
+    id: stringColumn(row, "id"),
+    role,
+    content: stringColumn(row, "content"),
+    createdAt: stringColumn(row, "created_at"),
+    ...(modelId === undefined ? {} : { modelId }),
+    ...turn,
+  };
+}
+
+function sessionFromRow(row: Record<string, SQLOutputValue>): SessionSummary {
+  return {
+    id: stringColumn(row, "id"),
+    workspaceId: stringColumn(row, "workspace_id"),
+    title: stringColumn(row, "title"),
+    createdAt: stringColumn(row, "created_at"),
+    updatedAt: stringColumn(row, "updated_at"),
+  };
+}
+
+function roleColumn(
+  row: Record<string, SQLOutputValue>,
+): ConversationMessage["role"] {
+  const role = stringColumn(row, "role");
+  if (role !== "user" && role !== "assistant") {
+    throw new Error(`Unexpected message role in history database: ${role}.`);
+  }
+  return role;
+}
+
+function eventTypeColumn(
+  row: Record<string, SQLOutputValue>,
+): StoredRunEvent["type"] {
+  const type = stringColumn(row, "type");
+  switch (type) {
+    case "run.started":
+    case "run.finished":
+    case "run.failed":
+    case "run.cancelled":
+      return type;
+    default:
+      throw new Error(
+        `Unexpected run event type in history database: ${type}.`,
+      );
+  }
+}
+
+function stringColumn(
+  row: Record<string, SQLOutputValue>,
+  column: string,
+): string {
+  const value = row[column];
+  if (typeof value !== "string")
+    throw new Error(`Invalid ${column} value in history database.`);
+  return value;
+}
+
+function parseMetadata(
+  value: string,
+): Readonly<Record<string, string | number>> {
+  const parsed: unknown = JSON.parse(value);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid event metadata in history database.");
+  }
+  const entries = Object.entries(parsed);
+  const metadata: Record<string, string | number> = {};
+  for (const [key, entry] of entries) {
+    if (
+      typeof entry === "string" ||
+      (typeof entry === "number" && Number.isFinite(entry))
+    ) {
+      metadata[key] = entry;
+    } else {
+      throw new Error("Invalid event metadata in history database.");
+    }
+  }
+  return metadata;
+}
+
+function optionalStringColumn(
+  row: Record<string, SQLOutputValue>,
+  column: string,
+): string | undefined {
+  const value = row[column];
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== "string")
+    throw new Error(`Invalid ${column} value in history database.`);
+  return value;
+}
+
+function numberColumn(
+  row: Record<string, SQLOutputValue>,
+  column: string,
+): number {
+  const value = row[column];
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error(`Invalid ${column} value in history database.`);
+  }
+  return value;
+}

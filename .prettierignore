@@ -1,0 +1,7 @@
+node_modules
+**/dist
+apps/vscode-extension/media
+pnpm-lock.yaml
+playwright-report
+test-results
+DOCS/DESIGN/**

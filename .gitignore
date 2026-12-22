@@ -1,3 +1,15 @@
 .flex-chat/db/
 .flex-chat/log/
 .flex-chat/images/
+node_modules/
+**/node_modules/
+**/dist/
+apps/vscode-extension/media/app.css
+apps/vscode-extension/media/app.js
+apps/vscode-extension/media/index.html
+*.vsix
+.vscode-test/
+playwright-report/
+test-results/
+coverage/
+.nexa/

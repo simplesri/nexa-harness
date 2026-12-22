@@ -1,0 +1,29 @@
+{
+  "name": "nexa-harness-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @nexa-harness/runtime build && pnpm --filter @nexa-harness/webview build && pnpm --filter @nexa-harness/vscode-extension build",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "test": "pnpm --filter @nexa-harness/runtime test && pnpm --filter @nexa-harness/vscode-extension test && pnpm --filter @nexa-harness/webview test",
+    "test:e2e": "pnpm --filter @nexa-harness/webview test:e2e",
+    "typecheck": "pnpm --filter @nexa-harness/runtime typecheck && pnpm --filter @nexa-harness/webview typecheck && pnpm --filter @nexa-harness/vscode-extension typecheck"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "prettier": "3.7.4",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2"
+  }
+}

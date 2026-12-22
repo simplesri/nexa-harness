@@ -1,0 +1,195 @@
+{
+  "name": "@nexa-harness/vscode-extension",
+  "displayName": "Nexa Harness",
+  "description": "A local-first, LangChain-based coding assistant for Visual Studio Code.",
+  "version": "0.3.0",
+  "publisher": "simplesri",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "vscode": "^1.147.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:nexa.chatView"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "files": [
+    "dist/**",
+    "media/**",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nexa",
+          "title": "Nexa",
+          "icon": "media/nexa.svg"
+        }
+      ]
+    },
+    "views": {
+      "nexa": [
+        {
+          "type": "webview",
+          "id": "nexa.chatView",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "nexa.openChat",
+        "title": "Nexa: Open Chat"
+      },
+      {
+        "command": "nexa.openHistory",
+        "title": "Nexa: Open History"
+      },
+      {
+        "command": "nexa.openSettings",
+        "title": "Nexa: Open Settings"
+      },
+      {
+        "command": "nexa.newChat",
+        "title": "Nexa: New Chat"
+      },
+      {
+        "command": "nexa.cancelRun",
+        "title": "Nexa: Stop Current Turn"
+      },
+      {
+        "command": "nexa.retryConfiguration",
+        "title": "Nexa: Retry Configuration Sync"
+      },
+      {
+        "command": "nexa.setProviderKey",
+        "title": "Nexa: Set Provider API Key"
+      },
+      {
+        "command": "nexa.selectProjectRoot",
+        "title": "Nexa: Select Project Root"
+      },
+      {
+        "command": "nexa.showDiagnostics",
+        "title": "Nexa: Show Diagnostics"
+      },
+      {
+        "command": "nexa.showExtensionLogs",
+        "title": "Nexa: Show Extension Logs"
+      },
+      {
+        "command": "nexa.showRuntimeLogs",
+        "title": "Nexa: Show Runtime Logs"
+      },
+      {
+        "command": "nexa.openLogsFolder",
+        "title": "Nexa: Open Logs Folder"
+      },
+      {
+        "command": "nexa.setDiagnosticsLevel",
+        "title": "Nexa: Set Diagnostics Level (Temporary)"
+      },
+      {
+        "command": "nexa.resetDiagnosticsLevel",
+        "title": "Nexa: Reset Diagnostics Level"
+      }
+    ],
+    "configuration": {
+      "title": "Nexa Harness",
+      "properties": {
+        "nexa.logging.level": {
+          "type": "string",
+          "enum": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "fatal",
+            "silent"
+          ],
+          "default": "info",
+          "scope": "application",
+          "description": "Default minimum severity for Nexa diagnostics. Sink thresholds and module rules can tighten or relax it. Does not affect execution events, approvals or usage records."
+        },
+        "nexa.logging.modules": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error",
+              "fatal",
+              "silent"
+            ]
+          },
+          "markdownDescription": "Per-module severity overrides keyed by dotted module prefix, for example `{ \"harness.llm\": \"debug\" }`. The most specific prefix wins."
+        },
+        "nexa.logging.sinks": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "markdownDescription": "Per-sink settings for `console`, `file`, `database` and `output` (for example `{ \"file\": { \"level\": \"debug\", \"maxFileMiB\": 20, \"maxFiles\": 10 } }`). Paths cannot be configured; files are written under `<project>\\.nexa\\log`."
+        },
+        "nexa.logging.retentionDays": {
+          "type": "integer",
+          "default": 14,
+          "minimum": 1,
+          "maximum": 365,
+          "scope": "application",
+          "description": "Days to keep Nexa diagnostic log files and database records."
+        },
+        "nexa.events.persist": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Persist metadata-only execution events to the local observability database."
+        },
+        "nexa.events.retentionDays": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 365,
+          "scope": "application",
+          "description": "Days to keep persisted execution events."
+        },
+        "nexa.projectRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Project root to use in a multi-root workspace. Empty uses the first workspace folder."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@nexa-harness/runtime": "workspace:*",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#37a3ccda3b6776666386c518cfe7f9d397bd736e",
+    "pino": "10.4.0"
+  },
+  "devDependencies": {
+    "@types/vscode": "1.150.0",
+    "esbuild": "0.28.2",
+    "vitest": "5.1.2"
+  }
+}

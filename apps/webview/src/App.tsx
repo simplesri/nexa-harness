@@ -367,8 +367,31 @@ export function App({ initialScreen }: AppProps) {
   const showEndpoint =
     selectedProvider?.supportsCustomBaseUrl === true &&
     matchesSettingSearch(settingsQuery, SETTING_SECTIONS.endpoint);
+  const resourceSections = [
+    {
+      group: "mcpServers",
+      title: "MCP servers",
+      keywords: ["mcp", "tools", "servers"],
+    },
+    { group: "skills", title: "Skills", keywords: ["skills", "instructions"] },
+  ] as const;
+  const visibleResources = resourceSections.flatMap(
+    ({ group, title, keywords }) => {
+      const resources = (config.resources?.[group] ?? []).filter(
+        ({ id, name }) =>
+          matchesSettingSearch(settingsQuery, [title, ...keywords, id, name]),
+      );
+      return resources.length === 0 &&
+        !matchesSettingSearch(settingsQuery, [title, ...keywords])
+        ? []
+        : [{ group, title, resources }];
+    },
+  );
   const noSettingsMatch =
-    !showModelSection && !showEndpoint && visibleNumeric.length === 0;
+    !showModelSection &&
+    !showEndpoint &&
+    visibleNumeric.length === 0 &&
+    visibleResources.length === 0;
 
   function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -702,6 +725,37 @@ export function App({ initialScreen }: AppProps) {
                 </span>
               </div>
             </form>
+            {config.ready &&
+              visibleResources.map(({ group, title, resources }) => (
+                <fieldset key={group} className="settings-form">
+                  <legend>{title}</legend>
+                  <p className="field-hint">
+                    {group === "mcpServers"
+                      ? "Changes save to user preferences. MCP connections are not yet available."
+                      : "Enabled skills are available on demand in Agent mode when their guidance file is installed. Enabling a skill does not authorize scripts."}
+                  </p>
+                  {resources.length === 0 && <p>No matching entries.</p>}
+                  {resources.map(({ id, name, source, enabled }) => (
+                    <label key={id}>
+                      <span>
+                        {name} ({source})
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        onChange={(event) =>
+                          send({
+                            type: "config.resource.set",
+                            group,
+                            id,
+                            enabled: event.currentTarget.checked,
+                          })
+                        }
+                      />
+                    </label>
+                  ))}
+                </fieldset>
+              ))}
             <details
               className="inspection"
               onToggle={(event) => {

@@ -177,6 +177,8 @@ The [logging foundation](../DESIGN/LOGGING/Nexa-Harness-Phase-1-Logging-and-Inst
 
 **Exit:** publisher and user MCP entries combine correctly, disabling a server prevents its use, discovery does not silently grant permissions, and invoked tools are validated and authorized. Token counts are labeled actual or estimated; compaction preserves pending work and reports failure; skill scripts require separate authorization.
 
+**Implementation checkpoint (2026-12-23):** Startup config now resolves MCP server and skill catalogs by ID, preserving publisher defaults and separate user preferences. The Settings screen shows both catalogs with provenance and writes host-validated preferences. Enabled skill guidance is loaded on demand in Agent mode through the existing read approval flow; skill scripts are not executed. MCP is configuration-only until the connection, consent and invocation boundaries land. Context compaction, Phase 7 and Phase 8 are not part of this checkpoint.
+
 **Delivered early (2026-12-22):** the basic token indicator in the chat model strip is already in place. Phase 6 still needs to extend them to tool, MCP and compaction usage. The strip shows:
 
 - provider-reported conversation spend, with unreported turns counted and labelled `≥`;

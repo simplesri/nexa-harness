@@ -35,7 +35,7 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [localScripts.test.ts](packages/runtime/src/localScripts.test.ts) — rejection, discovery policy, ranking, UTF-8 response budget and argument tests.
 - [scriptRelease.ts](packages/runtime/src/scriptRelease.ts) — Ed25519 signed script releases: key IDs, key generation, signing and verification (signature, role, revocation, rollback, file hashes, catalog) ([tests](packages/runtime/src/scriptRelease.test.ts)).
 - [chat.ts](packages/runtime/src/chat.ts) — LangChain provider adapters and stream normalization.
-- [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution.
+- [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution, including catalog merging for MCP servers and skills.
 - [settings.ts](packages/runtime/src/settings.ts) — shared numeric setting bounds/descriptors, validation and settings search used by schemas, protocol and UI.
 - [history.test.ts](packages/runtime/src/history.test.ts) — history/settings protocol bounds, setting helpers and history event registration.
 - [telemetry.ts](packages/runtime/src/telemetry.ts) — strict metadata-only projection boundary.
@@ -82,7 +82,7 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 
 ## Webview UI — `apps/webview`
 
-- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/settings/diagnostics React experience, earlier-message paging, notices and searchable settings.
+- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/settings/diagnostics React experience, earlier-message paging, notices and searchable Settings sections for model, MCP and skills.
 - [Attachments.tsx](apps/webview/src/Attachments.tsx) — blue attachment chips with remove, sent-file chips and drag-and-drop URI extraction.
 - [ChangesPanel.tsx](apps/webview/src/ChangesPanel.tsx) — the **Changes** tab: pending agent changes as unified diffs with keep/undo per change, file and all, navigation and view selection.
 - [History.tsx](apps/webview/src/History.tsx) — conversation and prompt history: search, paging, open, reuse, export and delete.

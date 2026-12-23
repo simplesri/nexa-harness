@@ -18,6 +18,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 - Review: `REVIEW_DECISIONS`, `REVIEW_FILE_KINDS`, `REVIEW_HUNK_DECISIONS`, `MAX_REVIEW_FILES`/`HUNKS`/`HUNK_LINES`/`LINE_CHARS`; `reviewDiffLineSchema`, `reviewHunkSchema`, `reviewFileSchema`, `reviewOutcomeSchema`, `reviewStateSchema` (host event `review.state`, optional `cursor`, `outcome`, `reveal`) with types; webview messages `review.decide`, `review.decideAll`, `review.restore`, `review.open`, `review.navigate`, `review.view.select`.
 - `sessionUsageSchema` / `SessionUsage` — host event `session.usage`: provider-reported conversation spend (input/output), reported/unreported turn counts, and optional last-completed-request `context` occupancy. Sent after each snapshot and after every turn ends.
 - `config.state` provider `recommendedModels` entries carry an optional `contextWindowTokens`.
+- `RESOURCE_SETTING_GROUPS` / `ResourceSettingGroup`, `ResourceSettingView`, internal `resourceSettingIdSchema` and `resourceSettingViewSchema`; `config.resource.set` writes one user preference and `config.state.resources` projects the effective catalog without endpoints.
 - Agent (Phase 5): `TOOL_ACTIVITY_STATUSES`, `ToolActivityStatus`, `MAX_TOOL_TARGET_CHARS`, `MAX_TOOL_ACTIVITIES`, `toolActivitySchema` / `ToolActivity`; `conversationMessageSchema.changes` (count-only `files`, `linesAdded`, `linesRemoved`, `commands`); webview messages `agent.permission.select`, `approval.respond` (`approve` | `approve-session` | `reject`), `approval.diff`, `agent.grants.revoke`; host events `agent.permission.state` (`preset`, offered `presets`, `grants`, `available`), `chat.tool` (no sequence; upsert by `callId`), and optional `run.tools` in `state.snapshot`.
 
 ### `src/permissions.ts`
@@ -27,7 +28,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/agent.ts`
 
-- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts` and `run_script`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (excludes script tools), `agentToolDefinitions({ scripts })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
+- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts`, `run_script` and `skill`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (unconditional workspace tools), `agentToolDefinitions({ scripts, skills })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
 - Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions`, `AgentLoopResult`.
 - `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, executes through the injected executor, bounds results, stops at the step cap or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
 
@@ -69,6 +70,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 - Review settings: `REVIEW_MODES` (`review`, `auto-keep`), `REVIEW_VIEWS` (`inline`, `side-by-side`), `ReviewMode`, `ReviewView`, internal `reviewConfigSchema` (`agent.review.mode`/`view`/`revealOnChange`), `EffectiveReviewSettings` on `EffectiveAgentSettings.review` (user ?? publisher ?? `review`/`inline`/`true`).
 - `resolveAgentSettings` (user may narrow presets and pick a default among them), `resolveAttachmentSettings` (files and MB → bytes).
 - `resolveEffectiveSettings` — validates and resolves publisher defaults plus user overrides.
+- `EffectiveMcpServer` and `EffectiveSkill`; internal `resourceFields`, `resourceList`, `mcpServerSchema`, `skillSchema`, `resourceOverridesSchema`, `resourceConfigFields` and `mergeResourceSettings` combine bounded catalogs by ID, with user preference and provenance.
 - `resolveRecommendedModels` — merges publisher and user model suggestions per provider (user wins; `hidden` removes).
 - `providerDefaultBaseUrl` — publisher `defaultBaseUrl` or the adapter's built-in endpoint.
 
@@ -139,7 +141,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/configurationService.ts`
 
-- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveSettings`, `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`.
+- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveReviewView`, `saveSettings`, `saveResourcePreference`, `readSkill` (contained read and live revocation), `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`, private `#updateSettings` (serialized validation and persistence).
 - Type `ConfigSnapshot` (incl. `recommendedModels`).
 - Private methods: `#requireSnapshot`, `#loadSnapshot`, `#readModelCatalog`, `#saveSettings`.
 - Helpers: `publisherFolderRoot`, `getWithTimeout`, `readBoundedJson`, `readBoundedText`, `readBoundedResponseText`, `readUserSettings`, `readSystemPrompt`, `atomicWrite`, `isMissingFile`, `parseModelList`, `safeErrorMessage`.

@@ -82,6 +82,54 @@ const safeEndpoint = z
 const providerIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 const modelIdSchema = z.string().min(1).max(256);
 
+const resourceFields = {
+  id: providerIdSchema,
+  name: z.string().trim().min(1).max(128),
+  enabled: z.boolean().default(false),
+};
+const mcpServerSchema = z
+  .object({ ...resourceFields, endpoint: safeEndpoint })
+  .strict();
+const skillSchema = z.object(resourceFields).strict();
+const resourceOverridesSchema = z.record(providerIdSchema, z.boolean());
+
+function resourceList<S extends typeof skillSchema | typeof mcpServerSchema>(
+  schema: S,
+) {
+  return z
+    .array(schema)
+    .max(64)
+    .refine(
+      (entries) => new Set(entries.map(({ id }) => id)).size === entries.length,
+      "Resource IDs must be unique within a configuration zone.",
+    );
+}
+
+const resourceConfigFields = {
+  mcpServers: resourceList(mcpServerSchema).optional(),
+  skills: resourceList(skillSchema).optional(),
+};
+
+function mergeResourceSettings<T extends { id: string; enabled: boolean }>(
+  publisher: readonly T[] = [],
+  user: readonly T[] = [],
+  overrides: Readonly<Record<string, boolean>> = {},
+): (T & { readonly source: "publisher" | "user" })[] {
+  const entries = new Map<
+    string,
+    T & { readonly source: "publisher" | "user" }
+  >();
+  for (const entry of publisher)
+    entries.set(entry.id, { ...entry, source: "publisher" });
+  for (const entry of user) entries.set(entry.id, { ...entry, source: "user" });
+  return [...entries.values()].map((entry) => ({
+    ...entry,
+    enabled: Object.hasOwn(overrides, entry.id)
+      ? (overrides[entry.id] ?? entry.enabled)
+      : entry.enabled,
+  }));
+}
+
 export const PROVIDER_ADAPTERS = ["deepseek", "openai-compatible"] as const;
 export type ProviderAdapter = (typeof PROVIDER_ADAPTERS)[number];
 
@@ -150,6 +198,7 @@ export const publisherConfigSchema = z
     providers: z.array(providerSchema).min(1).max(50),
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
+    ...resourceConfigFields,
   })
   .strict()
   .superRefine((config, context) => {
@@ -183,6 +232,14 @@ export const userSettingsSchema = z
     endpointOverrides: z.record(z.string(), safeEndpoint).default({}),
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
+    ...resourceConfigFields,
+    resourceOverrides: z
+      .object({
+        mcpServers: resourceOverridesSchema.optional(),
+        skills: resourceOverridesSchema.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -308,7 +365,16 @@ export interface EffectiveSettings {
   readonly maxOutputTokens: number;
   readonly agent: EffectiveAgentSettings;
   readonly attachments: EffectiveAttachmentSettings;
+  readonly mcpServers: readonly EffectiveMcpServer[];
+  readonly skills: readonly EffectiveSkill[];
 }
+
+export type EffectiveMcpServer = z.infer<typeof mcpServerSchema> & {
+  readonly source: "publisher" | "user";
+};
+export type EffectiveSkill = z.infer<typeof skillSchema> & {
+  readonly source: "publisher" | "user";
+};
 
 /**
  * Resolves Agent permission options. The user zone may narrow the offered
@@ -407,6 +473,16 @@ export function resolveEffectiveSettings(
     attachments: resolveAttachmentSettings(
       publisher.attachments,
       userSettings.attachments,
+    ),
+    mcpServers: mergeResourceSettings(
+      publisher.mcpServers,
+      userSettings.mcpServers,
+      userSettings.resourceOverrides?.mcpServers,
+    ),
+    skills: mergeResourceSettings(
+      publisher.skills,
+      userSettings.skills,
+      userSettings.resourceOverrides?.skills,
     ),
   });
 }

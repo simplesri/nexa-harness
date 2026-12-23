@@ -1,13 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import * as vscode from "vscode";
 import {
   fetchPublisherFolderManifest,
   resolvePublisherFolderRoot,
   versionFolderSync,
 } from "@nexa-commons/sdk/config";
+import { parseSkillMetadata } from "@nexa-commons/sdk/resources";
 import {
   providerDefaultBaseUrl,
   recommendedModelsSchema,
@@ -16,11 +26,13 @@ import {
   publisherConfigSchema,
   userSettingsSchema,
   type EffectiveSettings,
+  type EffectiveSkill,
   type PermissionPreset,
   type PublisherConfig,
   type RecommendedModel,
   type RecommendedModels,
   type ReviewView,
+  type ResourceSettingGroup,
   type UserSettings,
 } from "@nexa-harness/runtime";
 import { type Logger } from "./logging.js";
@@ -80,6 +92,7 @@ export class ConfigurationService {
     APP_NAMESPACE,
   );
   #snapshot: ConfigSnapshot | undefined;
+  #settingsUpdate: Promise<void> = Promise.resolve();
 
   constructor(context: vscode.ExtensionContext, logger: Logger) {
     this.#globalState = context.globalState;
@@ -185,39 +198,126 @@ export class ConfigurationService {
     providerId: string,
     modelId: string,
   ): Promise<ConfigSnapshot> {
-    const current = this.#requireSnapshot();
-    const userSettings = userSettingsSchema.parse({
-      ...current.userSettings,
+    return this.#updateSettings(({ userSettings }) => ({
+      ...userSettings,
       providerId,
       modelId,
+    }));
+  }
+
+  saveResourcePreference(
+    group: ResourceSettingGroup,
+    id: string,
+    enabled: boolean,
+  ): Promise<ConfigSnapshot> {
+    return this.#updateSettings(({ settings, userSettings }) => {
+      if (!settings[group].some((resource) => resource.id === id))
+        throw new Error("This resource is no longer in the configuration.");
+      const overrides = userSettings.resourceOverrides;
+      return {
+        ...userSettings,
+        resourceOverrides: {
+          ...overrides,
+          [group]: { ...overrides?.[group], [id]: enabled },
+        },
+      };
     });
-    return this.#saveSettings(userSettings);
+  }
+
+  async readSkill(
+    pinned: EffectiveSkill,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const active = () =>
+      this.#snapshot?.settings.skills.some(
+        (entry) =>
+          entry.id === pinned.id &&
+          entry.enabled &&
+          entry.source === pinned.source,
+      ) === true;
+    if (!pinned.enabled || !active())
+      throw new Error("This skill is no longer enabled.");
+
+    const zone =
+      pinned.source === "user"
+        ? join(this.#configsRoot, "user")
+        : this.#configsRoot;
+    const requested = join(zone, "skills", pinned.id, "SKILL.md");
+    try {
+      const root = await realpath(this.#configsRoot);
+      const expected = join(
+        root,
+        ...(pinned.source === "user" ? ["user"] : []),
+        "skills",
+        pinned.id,
+        "SKILL.md",
+      );
+      const target = await realpath(requested);
+      if (relative(expected, target) !== "")
+        throw new Error("Skill path was redirected.");
+      const file = await open(target, "r");
+      try {
+        const info = await file.stat();
+        const verified = await realpath(requested);
+        const current = await stat(verified);
+        if (
+          relative(expected, verified) !== "" ||
+          info.dev !== current.dev ||
+          info.ino !== current.ino
+        )
+          throw new Error("Skill path changed while opening.");
+        const maxBytes = 24_000;
+        if (!info.isFile() || info.size === 0 || info.size > maxBytes)
+          throw new Error("Invalid skill file.");
+        const bytes = Buffer.alloc(maxBytes + 1);
+        const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+        if (bytesRead > maxBytes || bytesRead !== info.size)
+          throw new Error("Skill changed while being read.");
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(
+          bytes.subarray(0, bytesRead),
+        );
+        const { body } = parseSkillMetadata(text, `${pinned.id}/SKILL.md`);
+        if (body.trim().length === 0) throw new Error("Skill has no guidance.");
+        signal.throwIfAborted();
+        if (!active()) throw new Error("This skill is no longer enabled.");
+        return body;
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      if (signal.aborted) signal.throwIfAborted();
+      this.#logger.log("warn", "skills.read.failed", { reason: pinned.source });
+      throw new Error(
+        "Skill guidance is missing, invalid, or no longer enabled.",
+        { cause: error },
+      );
+    }
   }
 
   /** Remembers the Agent permission preset as the user's default. */
   async savePermissionPreset(
     preset: PermissionPreset,
   ): Promise<ConfigSnapshot> {
-    const current = this.#requireSnapshot();
-    if (current.settings.agent.defaultPermissionPreset === preset)
-      return current;
-    const userSettings = userSettingsSchema.parse({
-      ...current.userSettings,
-      agent: { ...current.userSettings.agent, defaultPermissionPreset: preset },
+    return this.#updateSettings(({ settings, userSettings }) => {
+      if (settings.agent.defaultPermissionPreset === preset)
+        return userSettings;
+      return {
+        ...userSettings,
+        agent: { ...userSettings.agent, defaultPermissionPreset: preset },
+      };
     });
-    return this.#saveSettings(userSettings);
   }
 
   /** Remembers how the user prefers to see pending Agent changes in the editor. */
   async saveReviewView(view: ReviewView): Promise<ConfigSnapshot> {
-    const current = this.#requireSnapshot();
-    if (current.settings.agent.review.view === view) return current;
-    const agent = current.userSettings.agent;
-    const userSettings = userSettingsSchema.parse({
-      ...current.userSettings,
-      agent: { ...agent, review: { ...agent?.review, view } },
+    return this.#updateSettings(({ settings, userSettings }) => {
+      if (settings.agent.review.view === view) return userSettings;
+      const agent = userSettings.agent;
+      return {
+        ...userSettings,
+        agent: { ...agent, review: { ...agent?.review, view } },
+      };
     });
-    return this.#saveSettings(userSettings);
   }
 
   async saveSettings(input: {
@@ -225,27 +325,26 @@ export class ConfigurationService {
     readonly maxOutputTokens: number;
     readonly endpointOverride: string;
   }): Promise<ConfigSnapshot> {
-    const current = this.#requireSnapshot();
-    const endpointOverrides = { ...current.userSettings.endpointOverrides };
-    const providerId = current.settings.provider.id;
-    const endpoint = input.endpointOverride.trim();
-    if (endpoint.length === 0) {
-      delete endpointOverrides[providerId];
-    } else {
-      if (!current.settings.provider.supportsCustomBaseUrl) {
-        throw new Error(
-          "The selected provider does not support a custom endpoint.",
-        );
+    return this.#updateSettings(({ settings, userSettings }) => {
+      const endpointOverrides = { ...userSettings.endpointOverrides };
+      const { id, supportsCustomBaseUrl } = settings.provider;
+      const endpoint = input.endpointOverride.trim();
+      if (endpoint.length === 0) {
+        delete endpointOverrides[id];
+      } else {
+        if (!supportsCustomBaseUrl)
+          throw new Error(
+            "The selected provider does not support a custom endpoint.",
+          );
+        endpointOverrides[id] = endpoint;
       }
-      endpointOverrides[providerId] = endpoint;
-    }
-    const userSettings = userSettingsSchema.parse({
-      ...current.userSettings,
-      temperature: input.temperature,
-      maxOutputTokens: input.maxOutputTokens,
-      endpointOverrides,
+      return {
+        ...userSettings,
+        temperature: input.temperature,
+        maxOutputTokens: input.maxOutputTokens,
+        endpointOverrides,
+      };
     });
-    return this.#saveSettings(userSettings);
   }
 
   async setApiKey(providerId: string): Promise<void> {
@@ -403,19 +502,30 @@ export class ConfigurationService {
     }
   }
 
-  async #saveSettings(settings: UserSettings): Promise<ConfigSnapshot> {
-    const snapshot = this.#requireSnapshot();
-    resolveEffectiveSettings(snapshot.publisher, settings);
-    await atomicWrite(
-      USER_SETTINGS_PATH,
-      `${JSON.stringify(settings, null, 2)}\n`,
+  #updateSettings(
+    update: (snapshot: ConfigSnapshot) => UserSettings,
+  ): Promise<ConfigSnapshot> {
+    const operation = this.#settingsUpdate.then(async () => {
+      const snapshot = this.#requireSnapshot();
+      const updated = update(snapshot);
+      if (updated === snapshot.userSettings) return snapshot;
+      const userSettings = userSettingsSchema.parse(updated);
+      const settings = resolveEffectiveSettings(
+        snapshot.publisher,
+        userSettings,
+      );
+      await atomicWrite(
+        USER_SETTINGS_PATH,
+        `${JSON.stringify(userSettings, null, 2)}\n`,
+      );
+      this.#snapshot = { ...snapshot, userSettings, settings };
+      return this.#snapshot;
+    });
+    this.#settingsUpdate = operation.then(
+      () => undefined,
+      () => undefined,
     );
-    this.#snapshot = {
-      ...snapshot,
-      userSettings: settings,
-      settings: resolveEffectiveSettings(snapshot.publisher, settings),
-    };
-    return this.#snapshot;
+    return operation;
   }
 }
 

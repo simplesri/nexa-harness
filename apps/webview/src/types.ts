@@ -24,4 +24,11 @@ export interface ConfigurationState {
   readonly endpointOverride?: string | undefined;
   readonly providers: readonly ProviderOption[];
   readonly models: readonly string[];
+  readonly resources?:
+    | {
+        readonly mcpServers: readonly ResourceSettingView[];
+        readonly skills: readonly ResourceSettingView[];
+      }
+    | undefined;
 }
+import type { ResourceSettingView } from "@nexa-harness/runtime/protocol";

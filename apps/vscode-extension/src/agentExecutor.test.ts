@@ -9,7 +9,11 @@ import type {
   ValidatedToolCall,
 } from "@nexa-harness/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentToolHost, type PendingApprovalContext } from "./agentExecutor.js";
+import {
+  AgentToolHost,
+  type AgentExecutorPorts,
+  type PendingApprovalContext,
+} from "./agentExecutor.js";
 import { AgentWorkspace } from "./agentTools.js";
 import { ApprovalBroker } from "./approvals.js";
 import type { Logger } from "./logging.js";
@@ -28,6 +32,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 function harness(
   preset: PermissionPreset = "ask-tools",
   scripts?: ScriptToolPort,
+  skill?: AgentExecutorPorts["skill"],
 ) {
   const activities: ToolActivity[] = [];
   const audits: StoredRunEvent[] = [];
@@ -71,6 +76,7 @@ function harness(
     diagnostics: async () => "No problems reported.",
     runCommand,
     ...(scripts ? { scripts } : {}),
+    ...(skill ? { skill } : {}),
     logger,
     instrumentation,
   });
@@ -111,6 +117,23 @@ const edit = call("edit_file", "modify", {
 });
 
 describe("AgentToolHost", () => {
+  it("uses the read approval boundary for skill guidance and never runs a command", async () => {
+    const skill = vi.fn(async () => "Review one file at a time.");
+    const h = harness("ask-always", undefined, skill);
+    const pending = h.host.execute(
+      call("skill", "read", { id: "review" }),
+      signal,
+    );
+    expect(skill).not.toHaveBeenCalled();
+    await h.answerNext("approve");
+    expect(await pending).toMatchObject({
+      status: "succeeded",
+      content: "Review one file at a time.",
+    });
+    expect(skill).toHaveBeenCalledOnce();
+    expect(h.runCommand).not.toHaveBeenCalled();
+  });
+
   it("denies writes under read-only without touching the file", async () => {
     const h = harness("read-only");
     const outcome = await h.host.execute(edit, signal);

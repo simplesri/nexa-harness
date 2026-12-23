@@ -56,6 +56,10 @@ export interface AgentExecutorPorts {
   ) => Promise<CommandResult>;
   /** Verified publisher scripts pinned for this turn; absent when unavailable. */
   readonly scripts?: ScriptToolPort;
+  readonly skill?: (
+    id: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<string>;
   readonly logger: Logger;
   readonly instrumentation: Instrumentation;
 }
@@ -419,6 +423,16 @@ export class AgentToolHost implements AgentToolExecutor {
         if (!result.ok) throw new AgentToolError(result.content, "invalid");
         return { content: result.content, detail: result.detail };
       }
+      case "skill": {
+        const skill = this.#ports.skill;
+        if (skill === undefined)
+          throw new AgentToolError("Skills are not available.", "unavailable");
+        const id = optionalString(args["id"]);
+        return {
+          content: await skill(id, signal),
+          detail: id === undefined ? "skills listed" : "guidance read",
+        };
+      }
       default:
         throw new AgentToolError("Unsupported read tool.", "unsupported");
     }
@@ -475,7 +489,9 @@ function targetOf(call: ValidatedToolCall): string {
         ? `${String(call.args["scriptId"])} ${JSON.stringify(call.args["arguments"] ?? {})}`
         : call.name === "search_scripts"
           ? call.args["query"]
-          : (call.args["path"] ?? ".");
+          : call.name === "skill"
+            ? (call.args["id"] ?? "list")
+            : (call.args["path"] ?? ".");
   return String(value).slice(0, MAX_TOOL_TARGET_CHARS);
 }
 

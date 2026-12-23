@@ -390,6 +390,8 @@ Do not extract each folder into a separate npm package prematurely. Some pure fu
 
 These are illustrative path names. Separate user data directories from installation and shared repositories. Preserve existing Flex-Chat/Agent Nexus configuration conventions where they already meet the requirements.
 
+The VS Code consumer currently resolves its MCP and skill lists from the synchronized `app-config/app-config.json` and preserved `user/settings.json` in the application configuration directory. The host resolves them by ID; webviews get a metadata-only catalog and send individual preference changes to the same authority. This configuration is not network consent or a script grant.
+
 **Precedence:** shipped defaults < trusted recommended snapshot < application profile < user preferences < scoped project overrides < named agent profile < allowed per-run overrides. For security, resource ceilings, consent and credential scopes, do not use ordinary last-wins merge. Effective permissions are the intersection of granted scopes and effective resource maxima are the minimum of applicable ceilings. Apply current policy and revoked permissions on every action, including a resumed run. A profile cannot override a user prohibition or create an authorization.
 
 Configuration rules:

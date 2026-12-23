@@ -39,6 +39,15 @@ export const AGENT_TOOL_SCHEMAS = {
   get_diagnostics: z.object({
     path: relativePath.optional(),
   }),
+  skill: z.object({
+    id: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+      .optional()
+      .describe(
+        "Omit to list enabled skills; provide a listed ID to load its guidance.",
+      ),
+  }),
   create_file: z.object({
     path: relativePath,
     content: z.string().max(1_000_000),
@@ -111,6 +120,11 @@ const DESCRIPTIONS: Readonly<
     description:
       "Return current IDE diagnostics (errors and warnings), optionally for one file.",
   },
+  skill: {
+    operation: "read",
+    description:
+      "List enabled skills or read one skill's guidance on demand. This tool does not run scripts.",
+  },
   create_file: {
     operation: "create",
     description:
@@ -162,12 +176,19 @@ const ALL_TOOL_NAMES = Object.keys(AGENT_TOOL_SCHEMAS) as AgentToolName[];
 
 /** Workspace tools; script tools are added by {@link agentToolDefinitions}. */
 export const AGENT_TOOLS: readonly AgentToolDefinition[] =
-  ALL_TOOL_NAMES.filter((name) => !SCRIPT_TOOL_NAMES.has(name)).map(definition);
+  ALL_TOOL_NAMES.filter(
+    (name) => name !== "skill" && !SCRIPT_TOOL_NAMES.has(name),
+  ).map(definition);
 
 export function agentToolDefinitions(options: {
   readonly scripts: boolean;
+  readonly skills?: boolean;
 }): readonly AgentToolDefinition[] {
-  return options.scripts ? ALL_TOOL_NAMES.map(definition) : AGENT_TOOLS;
+  return ALL_TOOL_NAMES.filter((name) =>
+    name === "skill"
+      ? options.skills === true
+      : options.scripts || !SCRIPT_TOOL_NAMES.has(name),
+  ).map(definition);
 }
 
 export function isAgentToolName(name: string): name is AgentToolName {

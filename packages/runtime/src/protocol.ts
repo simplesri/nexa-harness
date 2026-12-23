@@ -22,6 +22,18 @@ export * from "./permissions.js";
 export * from "./settings.js";
 
 export const PROTOCOL_VERSION = 1;
+export const RESOURCE_SETTING_GROUPS = ["mcpServers", "skills"] as const;
+export type ResourceSettingGroup = (typeof RESOURCE_SETTING_GROUPS)[number];
+const resourceSettingIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+const resourceSettingViewSchema = z
+  .object({
+    id: resourceSettingIdSchema,
+    name: z.string().min(1).max(128),
+    source: z.enum(["publisher", "user"]),
+    enabled: z.boolean(),
+  })
+  .strict();
+export type ResourceSettingView = z.infer<typeof resourceSettingViewSchema>;
 export const OBSERVER_PROTOCOL_VERSION = 1;
 export const MAX_OBSERVER_BATCH = 500;
 export const MAX_LOG_PAGE = 200;
@@ -320,6 +332,14 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("chat.cancel") }).strict(),
   z.object({ type: z.literal("session.new") }).strict(),
   z.object({ type: z.literal("config.retry") }).strict(),
+  z
+    .object({
+      type: z.literal("config.resource.set"),
+      group: z.enum(RESOURCE_SETTING_GROUPS),
+      id: resourceSettingIdSchema,
+      enabled: z.boolean(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal("config.select"),
@@ -678,6 +698,13 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
         )
         .max(50),
       models: z.array(modelSchema).max(500),
+      resources: z
+        .object({
+          mcpServers: z.array(resourceSettingViewSchema).max(128),
+          skills: z.array(resourceSettingViewSchema).max(128),
+        })
+        .strict()
+        .optional(),
       endpointOverride: z.string().max(2_048).optional(),
     })
     .strict(),

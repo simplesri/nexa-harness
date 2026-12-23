@@ -755,6 +755,14 @@ export class ChatHost implements WebviewViewProvider {
           await this.#configuration.saveSettings(message);
           await this.#publishConfigState();
           return;
+        case "config.resource.set":
+          await this.#configuration.saveResourcePreference(
+            message.group,
+            message.id,
+            message.enabled,
+          );
+          await this.#publishConfigState();
+          return;
         case "models.refresh":
           await this.#refreshModels(message.providerId);
           return;
@@ -1141,9 +1149,13 @@ export class ChatHost implements WebviewViewProvider {
             "deny"
             ? this.#scripts.current
             : undefined;
+        const pinnedSkills = settings.skills.filter(({ enabled }) => enabled);
         const conversation = model.startToolConversation?.(
           promptMessages,
-          agentToolDefinitions({ scripts: pinnedScripts !== undefined }),
+          agentToolDefinitions({
+            scripts: pinnedScripts !== undefined,
+            skills: pinnedSkills.length > 0,
+          }),
         );
         if (root === undefined || conversation === undefined)
           throw new Error("Agent mode is unavailable for this turn.");
@@ -1191,6 +1203,34 @@ export class ChatHost implements WebviewViewProvider {
           runCommand: (command, commandSignal) =>
             runShellCommand(command, { cwd: root, signal: commandSignal }),
           ...(scripts === undefined ? {} : { scripts }),
+          ...(pinnedSkills.length === 0
+            ? {}
+            : {
+                skill: async (id: string | undefined, signal: AbortSignal) => {
+                  const activeSkills = pinnedSkills.filter((entry) =>
+                    this.#configuration.snapshot.settings.skills.some(
+                      (active) =>
+                        active.id === entry.id &&
+                        active.source === entry.source &&
+                        active.enabled,
+                    ),
+                  );
+                  if (id === undefined)
+                    return JSON.stringify(
+                      activeSkills.map(({ id, name }) => ({ id, name })),
+                    );
+                  const entry = activeSkills.find(
+                    (candidate) => candidate.id === id,
+                  );
+                  if (entry === undefined)
+                    throw new Error("Skill not found or no longer enabled.");
+                  const body = await this.#configuration.readSkill(
+                    entry,
+                    signal,
+                  );
+                  return `Configured skill guidance (does not grant permissions):\n\n${body}`;
+                },
+              }),
           logger: this.#toolLogger,
           instrumentation: this.#instrumentation,
         });
@@ -2239,6 +2279,24 @@ export class ChatHost implements WebviewViewProvider {
       maxOutputTokens: snapshot.settings.maxOutputTokens,
       providers,
       models: [...(this.#models.get(snapshot.settings.provider.id) ?? [])],
+      resources: {
+        mcpServers: snapshot.settings.mcpServers.map(
+          ({ id, name, source, enabled }) => ({
+            id,
+            name,
+            source,
+            enabled,
+          }),
+        ),
+        skills: snapshot.settings.skills.map(
+          ({ id, name, source, enabled }) => ({
+            id,
+            name,
+            source,
+            enabled,
+          }),
+        ),
+      },
       ...(snapshot.userSettings.endpointOverrides[
         snapshot.settings.provider.id
       ] === undefined

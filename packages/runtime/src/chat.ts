@@ -240,7 +240,7 @@ export function createLangChainModelFactory(): ModelFactory {
               if (output !== undefined) yield output;
             }
             if (full === undefined) return [];
-            // The full chunk keeps provider kwargs (for example reasoning_content) for the next request.
+            // The full chunk keeps tool_calls for pairing; LangChain's outbound converter drops reasoning_content.
             history.push(full);
             return (full.tool_calls ?? []).map((call, index) => ({
               id: call.id ?? `call-${history.length}-${index}`,

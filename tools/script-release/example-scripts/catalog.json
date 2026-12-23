@@ -1,0 +1,60 @@
+[
+  {
+    "id": "text.word_count",
+    "description": "Count whitespace-separated words in a UTF-8 text file.",
+    "category": "text",
+    "aliases": ["word count", "count words"],
+    "file": "javascript/word-count.js",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Project-relative path of the text file."
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "readPathParams": ["path"],
+    "timeoutMs": 10000
+  },
+  {
+    "id": "text.line_count",
+    "description": "Count lines, blank lines and the longest line length in a UTF-8 text file.",
+    "category": "text",
+    "aliases": ["line count", "count lines"],
+    "file": "javascript/line-count.js",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Project-relative path of the text file."
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "readPathParams": ["path"]
+  },
+  {
+    "id": "file.size",
+    "description": "Report the size in bytes of a project file.",
+    "category": "file",
+    "aliases": ["file size"],
+    "file": "javascript/file-size.js",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Project-relative path of the file."
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "readPathParams": ["path"]
+  }
+]

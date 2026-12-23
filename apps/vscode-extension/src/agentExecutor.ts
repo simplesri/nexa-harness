@@ -22,6 +22,7 @@ import {
 } from "./agentTools.js";
 import type { CommandResult } from "./commandRunner.js";
 import type { Logger } from "./logging.js";
+import type { ScriptToolPort } from "./scriptRunner.js";
 import type { StoredRunEvent } from "./sessionStore.js";
 
 export interface PendingApprovalContext {
@@ -53,6 +54,8 @@ export interface AgentExecutorPorts {
     command: string,
     signal: AbortSignal,
   ) => Promise<CommandResult>;
+  /** Verified publisher scripts pinned for this turn; absent when unavailable. */
+  readonly scripts?: ScriptToolPort;
   readonly logger: Logger;
   readonly instrumentation: Instrumentation;
 }
@@ -212,6 +215,46 @@ export class AgentToolHost implements AgentToolExecutor {
         );
       }
 
+      if (call.operation === "script") {
+        const scripts = this.#ports.scripts;
+        if (scripts === undefined)
+          throw new AgentToolError(
+            "Publisher scripts are not available.",
+            "unavailable",
+          );
+        const approved = await this.#approve(
+          call,
+          decision,
+          { command: target },
+          activity,
+          !confirmRequested,
+          signal,
+        );
+        if (!isApproved(approved))
+          return finish(
+            "rejected",
+            approved,
+            { status: "rejected", content: "" },
+            approved === "expired" ? "Approval expired." : "Rejected.",
+          );
+        activity("running");
+        const result = await scripts.run(
+          String(call.args["scriptId"]),
+          call.args["arguments"],
+          signal,
+        );
+        if (signal.aborted) throw signal.reason;
+        return finish(
+          result.ok ? "succeeded" : "failed",
+          approved,
+          {
+            status: result.ok ? "succeeded" : "failed",
+            content: result.content,
+          },
+          result.detail,
+        );
+      }
+
       const change = await this.#stage(call);
       const approved = await this.#approve(
         call,
@@ -365,6 +408,17 @@ export class AgentToolHost implements AgentToolExecutor {
         const content = await this.#ports.diagnostics(path);
         return { content, detail: "diagnostics read" };
       }
+      case "search_scripts": {
+        const scripts = this.#ports.scripts;
+        if (scripts === undefined)
+          throw new AgentToolError(
+            "Publisher scripts are not available.",
+            "unavailable",
+          );
+        const result = scripts.search(args);
+        if (!result.ok) throw new AgentToolError(result.content, "invalid");
+        return { content: result.content, detail: result.detail };
+      }
       default:
         throw new AgentToolError("Unsupported read tool.", "unsupported");
     }
@@ -417,7 +471,11 @@ function targetOf(call: ValidatedToolCall): string {
   const value =
     call.name === "run_command"
       ? call.args["command"]
-      : (call.args["path"] ?? ".");
+      : call.name === "run_script"
+        ? `${String(call.args["scriptId"])} ${JSON.stringify(call.args["arguments"] ?? {})}`
+        : call.name === "search_scripts"
+          ? call.args["query"]
+          : (call.args["path"] ?? ".");
   return String(value).slice(0, MAX_TOOL_TARGET_CHARS);
 }
 

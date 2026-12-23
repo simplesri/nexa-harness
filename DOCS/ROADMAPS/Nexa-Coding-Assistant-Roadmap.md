@@ -186,6 +186,8 @@ The visible `ctx` occupancy indicator was removed at the user's request on 2026-
 
 Compaction (manual or automatic) and its status are **not** implemented. See `DOCS/DEV_LOG/20261222_1233_usage-billing-context-strip.md`.
 
+**Local Script Toolbox:** The [delivery roadmap](../DESIGN/TOOLING/Local-Scripts-Simple-Design.md#10-nexa-delivery-roadmap) tracks the toolbox slices. Catalog/discovery (A), Ed25519-signed publisher releases (B, without freshness) and Windows-only `search_scripts`/`run_script` (C) are implemented. Scripts run under the Node permission model with a `script` permission operation, not under OS isolation. Production public keys are compiled in, and the extension downloads the publisher-signed release from `/config/nexa-harness/scripts/` once per accepted config version (not yet tested against the live Worker). Network blocking, OS isolation and freshness statements are tracked in [Local Script Toolbox deferred work](../DIFFERED/Local-Script-Toolbox-Deferred.md) and remain part of the Phase 11 isolation gate.
+
 ### Phase 7 — Execution visibility and advanced harness
 
 **Depends on:** Phases 3, 5 and 6.
@@ -225,6 +227,8 @@ Compaction (manual or automatic) and its status are **not** implemented. See `DO
 **Deliver:** Windows install/upgrade/uninstall and data migration tests, accessibility and high-contrast checks, long-session performance and resource baselines, dependency/license audit, security and privacy review, backup/restore guidance, recovery documentation and release checklist. Reassess worker/sidecar placement using measurements.
 
 **Exit:** every advertised feature has passed its own gate; first install, cached offline launch, updates, restart, long streams, concurrent views, cleanup and user-data preservation are validated on the supported Windows/VS Code matrix. Unsupported optional features remain explicitly unavailable. Packaging and live-provider tests require appropriate user authorization.
+
+**Optional toolbox gate:** Activate [publisher JavaScript](../DESIGN/TOOLING/Local-Scripts-Simple-Design.md#10-nexa-delivery-roadmap) only after complete authenticated snapshot activation and a Windows isolation backend pass their acceptance checks. The existing terminal runner is not an eligible backend.
 
 ## 5. Cross-cutting engineering and validation
 

@@ -5,6 +5,7 @@ import {
   commands,
   DiagnosticSeverity,
   env,
+  ExtensionMode,
   languages,
   Position,
   Range,
@@ -30,9 +31,10 @@ import {
   MAX_MESSAGE_CHARS,
   SNAPSHOT_MESSAGE_LIMIT,
   buildProfilePrompt,
-  AGENT_TOOLS,
+  agentToolDefinitions,
   ATTACHMENT_LIMITS,
   CURRENT_FILE_ATTACHMENT_ID,
+  decidePermission,
   DEFAULT_PERMISSION_PRESET,
   MAX_DROPPED_URIS,
   PERMISSION_PRESETS,
@@ -63,6 +65,13 @@ import type {
   ConfigurationService,
   ConfigSnapshot,
 } from "./configurationService.js";
+import {
+  publisherScriptsDir,
+  readPublisherScriptFile,
+} from "./configurationService.js";
+import { pinnedScriptPort } from "./scriptRunner.js";
+import { ScriptToolbox } from "./scriptToolbox.js";
+import { SCRIPT_RELEASE_APP, scriptTrustAnchors } from "./scriptTrust.js";
 import { AgentWorkspace, type StagedChange } from "./agentTools.js";
 import { AgentToolHost, type PendingApprovalContext } from "./agentExecutor.js";
 import { ApprovalBroker } from "./approvals.js";
@@ -110,6 +119,8 @@ const DIAGNOSTICS_PER_WINDOW = 20;
 const PANEL_VIEW_TYPE = "nexa.chatPanel";
 const MODEL_FACTORY = createLangChainModelFactory();
 const PERMISSION_PRESET_KEY = "nexa.agent.permissionPreset";
+// Do not reuse the old marker, which also recorded missing releases as fetched.
+const SCRIPTS_FETCHED_CONFIG_KEY = "nexa.scripts.appliedConfigVersion";
 const PROPOSED_SCHEME = "nexa-proposed";
 /** Proposals kept for "View diff" after their approval is answered; oldest dropped first. */
 const MAX_PROPOSALS = 50;
@@ -190,6 +201,7 @@ export class ChatHost implements WebviewViewProvider {
   #review: ReviewController;
   readonly #reviewLogger: Logger;
   readonly #toolLogger: Logger;
+  readonly #scripts: ScriptToolbox;
   #activeTurn: ActiveTurn | undefined;
   #turnStart: Promise<void> | undefined;
   #configurationInitialization: Promise<void> | undefined;
@@ -233,6 +245,24 @@ export class ChatHost implements WebviewViewProvider {
     this.#configurationLogger = logger.child("extension.configuration");
     this.#toolLogger = logger.child("harness.tools");
     this.#reviewLogger = logger.child("harness.review");
+    const anchors = scriptTrustAnchors({
+      production: context.extensionMode === ExtensionMode.Production,
+      env: process.env,
+    });
+    this.#scripts = new ScriptToolbox({
+      app: SCRIPT_RELEASE_APP,
+      extensionVersion: String(context.extension.packageJSON.version),
+      publisherDir: publisherScriptsDir(),
+      ...(anchors.scriptsDir === undefined
+        ? {}
+        : { localOverrideDir: anchors.scriptsDir }),
+      cacheDir: join(context.globalStorageUri.fsPath, "verified-scripts"),
+      state: context.globalState,
+      trustedKeys: anchors.trustedKeys,
+      revokedKeyIds: anchors.revokedKeyIds,
+      minSnapshotVersion: anchors.minSnapshotVersion,
+      logger: logger.child("harness.scripts"),
+    });
     context.subscriptions.push(
       workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, {
         provideTextDocumentContent: (uri) => {
@@ -304,10 +334,14 @@ export class ChatHost implements WebviewViewProvider {
   }
 
   async #initializeConfiguration(): Promise<void> {
+    // Set only when the publisher was reachable; the hosted scripts follow the accepted config version.
+    let reachableConfigVersion: string | undefined;
     this.#setStatus("syncing", "Syncing publisher configuration…");
     try {
       const result = await this.#configuration.initialize();
       this.#configReady = true;
+      if (result.canFetchPublisherScripts)
+        reachableConfigVersion = result.snapshot.version;
       await this.#migrateLegacyPermissionPreset();
       this.#instrumentation.emit(
         "config.reloaded",
@@ -331,6 +365,26 @@ export class ChatHost implements WebviewViewProvider {
       );
       this.#setStatus("error", safeErrorMessage(error));
       await this.#publishConfigState();
+    }
+    // Retry missing or failed downloads for the accepted config version.
+    if (process.platform === "win32") {
+      const state = this.#context.globalState;
+      const fetchRemote =
+        reachableConfigVersion !== undefined &&
+        state.get<string>(SCRIPTS_FETCHED_CONFIG_KEY) !==
+          reachableConfigVersion;
+      try {
+        const outcome = await this.#scripts.refresh(
+          fetchRemote ? { remote: readPublisherScriptFile } : {},
+        );
+        if (fetchRemote && outcome === "applied")
+          await state.update(
+            SCRIPTS_FETCHED_CONFIG_KEY,
+            reachableConfigVersion,
+          );
+      } catch {
+        this.#configurationLogger.log("warn", "scripts.refresh.failed");
+      }
     }
   }
 
@@ -1080,13 +1134,28 @@ export class ChatHost implements WebviewViewProvider {
 
       if (mode === "agent") {
         const root = this.#projectScope.root;
+        // Script tools are Windows-only and pinned to the release verified when the turn starts.
+        const pinnedScripts =
+          process.platform === "win32" &&
+          decidePermission(activeTurn.permissionPreset, "script", new Set()) !==
+            "deny"
+            ? this.#scripts.current
+            : undefined;
         const conversation = model.startToolConversation?.(
           promptMessages,
-          AGENT_TOOLS,
+          agentToolDefinitions({ scripts: pinnedScripts !== undefined }),
         );
         if (root === undefined || conversation === undefined)
           throw new Error("Agent mode is unavailable for this turn.");
         const agentWorkspace = new AgentWorkspace(root);
+        const scripts =
+          pinnedScripts === undefined
+            ? undefined
+            : pinnedScriptPort({
+                pinned: pinnedScripts,
+                current: () => this.#scripts.current,
+                workspace: agentWorkspace,
+              });
         agentHost = new AgentToolHost({
           runId: activeTurn.id,
           workspace: agentWorkspace,
@@ -1121,6 +1190,7 @@ export class ChatHost implements WebviewViewProvider {
           diagnostics: (path) => Promise.resolve(this.#formatDiagnostics(path)),
           runCommand: (command, commandSignal) =>
             runShellCommand(command, { cwd: root, signal: commandSignal }),
+          ...(scripts === undefined ? {} : { scripts }),
           logger: this.#toolLogger,
           instrumentation: this.#instrumentation,
         });

@@ -22,14 +22,27 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/permissions.ts`
 
-- `TOOL_OPERATIONS` / `ToolOperation`, `PERMISSION_PRESETS` / `PermissionPreset` (`read-only`, `ask-always`, `ask-tools`, `auto-edit`, `session-unrestricted`, `autonomous`), `DEFAULT_PERMISSION_PRESET` (`ask-tools`), `PERMISSION_PRESET_LABELS`, `PERMISSION_PRESET_DESCRIPTIONS`, `SESSION_ONLY_PRESETS`, `PERMISSION_PRESET_STRICTNESS`, `GRANTABLE_OPERATIONS` / `GrantableOperation` (read, create, modify, delete, terminal), `PermissionDecision`, internal `ALLOW_WORKSPACE_TOOLS`, `PRESET_POLICY`.
+- `TOOL_OPERATIONS` / `ToolOperation` (incl. `script`), `PERMISSION_PRESETS` / `PermissionPreset` (`read-only`, `ask-always`, `ask-tools`, `auto-edit`, `session-unrestricted`, `autonomous`), `DEFAULT_PERMISSION_PRESET` (`ask-tools`), `PERMISSION_PRESET_LABELS`, `PERMISSION_PRESET_DESCRIPTIONS`, `SESSION_ONLY_PRESETS`, `PERMISSION_PRESET_STRICTNESS`, `GRANTABLE_OPERATIONS` / `GrantableOperation` (read, create, modify, delete, terminal, script), `PermissionDecision`, internal `ALLOW_WORKSPACE_TOOLS`, `PRESET_POLICY` (`script`: read-only deny, ask presets ask, workspace-autonomous allow).
 - `decidePermission(preset, operation, grants, confirmRequested?)` (grants relax only `ask`, never `deny`; model `confirm` turns `allow` into `ask`), `stricterPreset`, `migratePermissionPreset` (legacy `ask` → `ask-tools`), `isGrantableOperation`, `isPermissionPreset`.
 
 ### `src/agent.ts`
 
-- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `AGENT_TOOLS`, `isAgentToolName`.
+- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts` and `run_script`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (excludes script tools), `agentToolDefinitions({ scripts })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
 - Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions`, `AgentLoopResult`.
 - `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, executes through the injected executor, bounds results, stops at the step cap or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+
+### `src/localScripts.ts`
+
+- `LocalScriptEntry`, `LocalScriptCatalog`, `LocalScriptDescriptor`, `LocalScriptSearchResult`; internal catalog, parameter, entry, snapshot version and search input schemas.
+- `parseLocalScriptCatalog` — validates metadata, rejects duplicate IDs and descriptors larger than the response budget.
+- `searchLocalScripts` — validates the query, applies caller-supplied admission, ranks deterministically, and returns bounded descriptors; helpers `descriptor`, `resultBytes`, `normalize`.
+- `MAX_LOCAL_SCRIPT_STRING_CHARS`, `LOCAL_SCRIPT_FILE_PATTERN`, `LocalScriptArguments`, `parseLocalScriptArguments(entry, args)` — closed-object validation of run arguments against the entry's parameters.
+
+### `src/scriptRelease.ts`
+
+- Constants `SCRIPT_RELEASE_FILE`, `SCRIPT_SIGNATURE_FILE`, `SCRIPT_CATALOG_FILE`, `MAX_SCRIPT_RELEASE_BYTES`, `MAX_SCRIPT_FILE_BYTES`, `MAX_SCRIPT_RELEASE_TOTAL_BYTES`; internal `MAX_RELEASE_FILES`, `keyIdSchema`, `releasePath`, `releaseSchema`.
+- Types `ScriptKeyRole` (`release`/`backup`), `TrustedScriptKey`, `ScriptReleaseErrorCode`, `ScriptReleaseStatement`, `ScriptReleasePolicy`, `VerifiedScriptRelease`, `CreateScriptReleaseInput`; class `ScriptReleaseError` (`code`).
+- `scriptKeyId`, `generateScriptSigningKey`, `createScriptRelease` (publisher side), `verifyScriptRelease` (signature with non-revoked trusted key, backup-only revocations, app, extension version, rollback floor, file sizes/hashes, catalog). Internals `rawPublicKey`, `publicKeyObject`, `publicKeyOf`, `sha256`, `compareVersions`, `decodeSignature`, `findSigner`.
 
 ### `src/settings.ts`
 
@@ -87,6 +100,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `history.test.ts` — setting descriptors/search, history protocol bounds and `history.operation`/`workspace.navigation` registration.
 - `profiles.test.ts` — Ask/Plan profile safety boundaries.
 - `agent.test.ts` — agent loop, invalid tool calls, cancellation, step cap, preset policy, model confirmation, strictness and legacy migration.
+- `localScripts.test.ts` — metadata rejection, permission/availability filtering, ranking, UTF-8 discovery response limits and argument validation.
+- `scriptRelease.test.ts` — sign/verify round trip, tampering, untrusted/revoked keys, rollback and backup-only revocation.
 - `configuration.test.ts` also covers agent preset narrowing and attachment limit defaults.
 
 ## `apps/vscode-extension` — authoritative VS Code host
@@ -154,10 +169,20 @@ This map points assistants to source symbols without implying that roadmap-only 
 ### Agent host modules (Phase 5)
 
 - `src/agentTools.ts`: `MAX_AGENT_READ_BYTES`, `MAX_AGENT_WRITE_BYTES`, `AgentToolError` (`code`), `ResolvedTarget`, `StagedChangeKind`, `StagedChange`, `contentHash`. `AgentWorkspace` — constructor, `resolve`, `readFile` (line ranges, records content hash), `listDirectory`, `searchText`, `stageCreate`, `stageEdit` (unique exact match), `stageDelete`, `apply` (re-checks hash/no-overwrite; modify uses `r+` + truncate on Windows), private `#root`, `#readBytes`, `#checkWriteSize`. Internals `lineCount`, `isContained`, `isEnvironmentFile`, `errorCode`, `toolFailure`, `decodeText`, `exists`, `displayPath`, `PROTECTED_SEGMENTS` (`.git`, `.nexa`), search bounds.
-- `src/agentExecutor.ts`: `PendingApprovalContext`, `AgentPermissionState`, `AgentExecutorPorts`, `AgentChangeSummary`. `AgentToolHost` (implements `AgentToolExecutor`) — constructor, `execute`, private `#effectivePreset` (stricter of snapshot and current), `#stage`, `#approve`, `#read`, `#audit`. Internals `targetOf`, `optionalString`, `optionalNumber`, `verb`, `changeDetail`, `commandSummary`.
+- `src/agentExecutor.ts`: `PendingApprovalContext`, `AgentPermissionState`, `AgentExecutorPorts` (optional `scripts: ScriptToolPort`), `AgentChangeSummary`. `AgentToolHost` (implements `AgentToolExecutor`) — constructor, `execute` (incl. the `script` operation branch for `run_script`), private `#effectivePreset` (stricter of snapshot and current), `#stage`, `#approve`, `#read` (incl. `search_scripts`), `#audit`. Internals `targetOf`, `optionalString`, `optionalNumber`, `verb`, `changeDetail`, `commandSummary`.
 - `src/approvals.ts`: `ApprovalDecision`, `ApprovalOutcome`, `ApprovalBroker<T>` — `request`, `context`, `respond` (false when unknown/answered/expired), `expireRun`.
-- `src/commandRunner.ts`: `COMMAND_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_CHARS`, `CommandResult`, `CommandOptions`, `runShellCommand`, internal `killTree` (`taskkill /T /F`).
+- `src/commandRunner.ts`: `COMMAND_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_CHARS`, `CommandResult`, `CommandOptions`, `ProcessOptions`, `ProcessResult`, `commandEnvironment` (drops secret-like and host variables), `runProcess` (shared spawn with timeout, abort and byte caps), `runShellCommand`; internals `SECRET_NAME`, `HOST_PREFIX`, `killTree` (`taskkill /T /F`), `BoundedBuffer` (`push`, `value`, `truncated`).
 - Tests: `src/agentTools.test.ts`, `src/agentExecutor.test.ts`, `src/approvals.test.ts`, `src/commandRunner.test.ts`.
+
+### Local Script Toolbox host modules (Windows)
+
+- `src/scriptTrust.ts`: `SCRIPT_RELEASE_APP`, `TRUSTED_SCRIPT_KEYS` (production release key `9c3fd4fe8f9fdcbd` and backup key `80921e9de0a3df4e`), `REVOKED_SCRIPT_KEY_IDS`, `MIN_SCRIPT_SNAPSHOT_VERSION`, `ScriptTrustAnchors`, `scriptTrustAnchors({ production, env })` (dev-only `NEXA_DEV_SCRIPT_RELEASE_KEY` / `NEXA_DEV_SCRIPTS_DIR`).
+- `src/scriptToolbox.ts`: `ScriptToolboxState`, `ScriptToolboxOptions`, `ScriptToolboxSource` (`remote`/`publisher`/`cache`), `ScriptReleaseReader`, `ScriptRemoteOutcome`. `ScriptToolbox` — constructor, getter `current`, `refresh({ remote? })` (serialized; remote, then publisher folder or dev override, then cache; returns the remote outcome), private `#refresh`, `#load` (verify one source; returns the release, `absent` or `rejected`), `#accept` (records highest version and revocations in `globalState`), `#latestCacheDir`, `#installPublisherRelease` (stages the verified publisher copy and restores it from cache when needed), `#writeReleaseFiles`, `#writeCache` (temp folder + rename, prunes old). Internals `HIGHEST_VERSION_KEY`, `REVOKED_KEYS_KEY`, `CACHE_PREFIX`, `readBounded`, `releaseFilePath`.
+- `src/scriptRunner.ts`: `DEFAULT_SCRIPT_TIMEOUT_MS`, `MAX_SCRIPT_TIMEOUT_MS`, `MAX_SCRIPT_STDOUT_BYTES`, `MAX_SCRIPT_STDERR_BYTES`, `MAX_SCRIPT_RESULT_CHARS`, `MAX_SCRIPT_INPUT_BYTES`, `ScriptErrorCode`, `ScriptToolResult`, `ScriptToolPort` (`search`, `run`), `PinnedScriptPortOptions`, `pinnedScriptPort` (per-turn pin; `stale_snapshot` on change); internals `DETAILS`, `failure`, `execute` (Node `--permission` run of verified bytes in a temp folder, minimal environment).
+- `chatHost.ts`: field `#scripts`; `SCRIPTS_FETCHED_CONFIG_KEY`; `#initializeConfiguration` refreshes it on Windows and fetches the hosted release once per accepted publisher config version; the Agent branch offers `agentToolDefinitions({ scripts })` and passes `pinnedScriptPort` only when Windows, a verified snapshot exists and the preset does not deny `script`.
+- `configurationService.ts`: `publisherScriptsDir()` (verified installation directory), `readPublisherScriptFile(path, limit)` (bounded GET of `<publisher>/scripts/<path>`; `undefined` on 404). `ConfigurationService.initialize` reports whether a newer config is still pending before allowing a hosted release download.
+- Tests: `src/scriptToolbox.test.ts` (verification, hosted release download/fallback, cache, rollback, revocation, real `--permission` runs, denied reads, invalid output, timeout, stale snapshot).
+- Publisher tooling (not bundled): `tools/script-release/cli.mjs` (`keygen`, `sign`, `verify`; functions `fail`, `releaseFiles`, `keygen`, `sign`, `verify`) and `tools/script-release/example-scripts/`.
 
 ### Agent change review — `src/review/`
 

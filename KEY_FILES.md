@@ -10,6 +10,8 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [Logging foundation](DOCS/DESIGN/LOGGING/Nexa-Harness-Phase-1-Logging-and-Instrumentation.md) and [execution watcher](DOCS/DESIGN/LOGGING/Nexa-Harness-Phase-2-Visual-Execution-and-Advanced-Observability.md) — diagnostics, event and projection requirements.
 - [Implementation roadmap](DOCS/ROADMAPS/Nexa-Coding-Assistant-Roadmap.md) — phase scope and current checkpoint.
 - [Deferred design inventory](DOCS/DIFFERED/Nexa-Design-Deferred-Items.md) — cross-check of design topics and future work.
+- [Local Script Toolbox](DOCS/DESIGN/TOOLING/Local-Scripts-Simple-Design.md), [publisher script signing know-how](DOCS/KNOW-HOW/Publisher-Script-Signing-and-Key-Management.md) and [toolbox deferred work](DOCS/DIFFERED/Local-Script-Toolbox-Deferred.md) — toolbox phases, release signing, key rotation, revocation and what is not built yet.
+- [Script release CLI](tools/script-release/cli.mjs) and [example scripts](tools/script-release/example-scripts/) — publisher `keygen`/`sign`/`verify` and the initial three scripts.
 - [Development logs](DOCS/DEV_LOG/) — phase/slice history and exact validation results.
 
 ## Workspace and build
@@ -29,6 +31,9 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap).
 - [permissions.ts](packages/runtime/src/permissions.ts) — the six Agent permission presets, labels/descriptions, operation policy table, grantable operations, `decidePermission`, strictness and legacy migration.
 - [agent.test.ts](packages/runtime/src/agent.test.ts) — agent loop, invalid calls, cancellation and permission policy tests.
+- [localScripts.ts](packages/runtime/src/localScripts.ts) — toolbox catalog validation, deterministic discovery and script argument validation (`parseLocalScriptArguments`).
+- [localScripts.test.ts](packages/runtime/src/localScripts.test.ts) — rejection, discovery policy, ranking, UTF-8 response budget and argument tests.
+- [scriptRelease.ts](packages/runtime/src/scriptRelease.ts) — Ed25519 signed script releases: key IDs, key generation, signing and verification (signature, role, revocation, rollback, file hashes, catalog) ([tests](packages/runtime/src/scriptRelease.test.ts)).
 - [chat.ts](packages/runtime/src/chat.ts) — LangChain provider adapters and stream normalization.
 - [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution.
 - [settings.ts](packages/runtime/src/settings.ts) — shared numeric setting bounds/descriptors, validation and settings search used by schemas, protocol and UI.
@@ -52,7 +57,8 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [agentTools.ts](apps/vscode-extension/src/agentTools.ts) — `AgentWorkspace`: contained, protected-path-aware reads/search and staged create/edit/delete with no-overwrite and stale-content checks.
 - [agentExecutor.ts](apps/vscode-extension/src/agentExecutor.ts) — `AgentToolHost`: enforces the effective preset and grants, requests approvals, applies changes, runs commands, audits decisions.
 - [approvals.ts](apps/vscode-extension/src/approvals.ts) — one-shot, run-scoped `ApprovalBroker`.
-- [commandRunner.ts](apps/vscode-extension/src/commandRunner.ts) — approved shell commands with timeout, bounded output and process-tree kill (not sandboxed).
+- [commandRunner.ts](apps/vscode-extension/src/commandRunner.ts) — approved shell commands and the shared `runProcess` (timeout, bounded output, process-tree kill, secret-filtered environment); not sandboxed.
+- Local Script Toolbox (Windows): [scriptTrust.ts](apps/vscode-extension/src/scriptTrust.ts) — compiled-in publisher keys, revocations, rollback floor and dev overrides; [scriptToolbox.ts](apps/vscode-extension/src/scriptToolbox.ts) — verifies hosted releases, installs them in the app's `scripts` directory, keeps an offline cache, and records rollback/revocation state; [configurationService.ts](apps/vscode-extension/src/configurationService.ts) — gates the hosted download on accepted publisher config and reads signed release files; [scriptRunner.ts](apps/vscode-extension/src/scriptRunner.ts) — per-turn pinned `search_scripts`/`run_script` port running verified bytes under the Node permission model ([tests](apps/vscode-extension/src/scriptToolbox.test.ts)).
 - Agent tests: [agentTools](apps/vscode-extension/src/agentTools.test.ts), [agentExecutor](apps/vscode-extension/src/agentExecutor.test.ts), [approvals](apps/vscode-extension/src/approvals.test.ts), [commandRunner](apps/vscode-extension/src/commandRunner.test.ts).
 - [review/reviewService.ts](apps/vscode-extension/src/review/reviewService.ts) — apply-then-review core: checkpoints originals before the first write, keep/undo per change, file or all, conflict refusal, verified rollback and crash recovery ([tests](apps/vscode-extension/src/review/reviewService.test.ts)).
 - [review/reviewModel.ts](apps/vscode-extension/src/review/reviewModel.ts) — pure helpers: net change kind, hunk building/rebasing, path keys and the bounded `ReviewFile` projection for the webview.

@@ -180,9 +180,15 @@ describe("decidePermission", () => {
     expect(decidePermission("auto-edit", "create", none)).toBe("allow");
     expect(decidePermission("auto-edit", "delete", none)).toBe("ask");
     expect(decidePermission("auto-edit", "terminal", none)).toBe("ask");
+    expect(decidePermission("read-only", "script", none)).toBe("deny");
+    expect(decidePermission("auto-edit", "script", none)).toBe("ask");
+    expect(decidePermission("ask-tools", "script", new Set(["script"]))).toBe(
+      "allow",
+    );
     for (const preset of ["session-unrestricted", "autonomous"] as const) {
       expect(decidePermission(preset, "delete", none)).toBe("allow");
       expect(decidePermission(preset, "terminal", none)).toBe("allow");
+      expect(decidePermission(preset, "script", none)).toBe("allow");
       expect(decidePermission(preset, "network", none)).toBe("deny");
     }
   });

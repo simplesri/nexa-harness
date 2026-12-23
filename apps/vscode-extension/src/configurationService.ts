@@ -98,10 +98,12 @@ export class ConfigurationService {
   async initialize(): Promise<{
     readonly snapshot: ConfigSnapshot;
     readonly source: "publisher" | "cached";
+    readonly canFetchPublisherScripts: boolean;
   }> {
     this.#logger.log("info", "publisher.sync.started");
     let syncError: unknown;
     let remoteAvailable = false;
+    let pendingPublisherUpdate = false;
     try {
       remoteAvailable = await versionFolderSync({
         configsRoot: this.#configsRoot,
@@ -135,14 +137,18 @@ export class ConfigurationService {
           }
           return answer === "Update";
         },
-        getDismissedVersion: () =>
-          this.#globalState.get<string>(DISMISSED_VERSION_KEY),
+        getDismissedVersion: () => {
+          // The SDK reaches this callback only when the remote version is newer.
+          pendingPublisherUpdate = true;
+          return this.#globalState.get<string>(DISMISSED_VERSION_KEY);
+        },
         dismissVersion: async (version) =>
           this.#globalState.update(DISMISSED_VERSION_KEY, version),
         clearDismissedVersion: async () =>
           this.#globalState.update(DISMISSED_VERSION_KEY, undefined),
         saveState: async () => undefined,
         markSynced: () => {
+          pendingPublisherUpdate = false;
           this.#logger.log("info", "publisher.sync.applied");
         },
         preservedZone: "user",
@@ -156,7 +162,11 @@ export class ConfigurationService {
       this.#snapshot = await this.#loadSnapshot();
       const source = remoteAvailable ? "publisher" : "cached";
       this.#logger.log("info", `publisher.config.ready.${source}`);
-      return { snapshot: this.#snapshot, source };
+      return {
+        snapshot: this.#snapshot,
+        source,
+        canFetchPublisherScripts: remoteAvailable && !pendingPublisherUpdate,
+      };
     } catch (error) {
       if (syncError === undefined) syncError = error;
       this.#snapshot = undefined;
@@ -167,10 +177,7 @@ export class ConfigurationService {
     }
   }
 
-  async retry(): Promise<{
-    readonly snapshot: ConfigSnapshot;
-    readonly source: "publisher" | "cached";
-  }> {
+  async retry(): ReturnType<ConfigurationService["initialize"]> {
     return this.initialize();
   }
 
@@ -414,6 +421,38 @@ export class ConfigurationService {
 
 export function publisherFolderRoot(): string {
   return resolvePublisherFolderRoot(PUBLISHER_BASE_URL, APP_NAMESPACE);
+}
+
+/**
+ * Install location for verified publisher scripts. The script toolbox restores
+ * this folder from its separate cache if the configuration sync removes it.
+ */
+export function publisherScriptsDir(): string {
+  return join(USER_ROOT, "scripts");
+}
+
+/**
+ * Reads one file of the hosted signed script release at
+ * `<publisher>/config/nexa-harness/scripts/<path>`. The release lives beside the
+ * folder manifest, not in it, and is authenticated by its Ed25519 signature.
+ */
+export async function readPublisherScriptFile(
+  path: string,
+  limit: number,
+): Promise<Uint8Array | undefined> {
+  const url = `${publisherFolderRoot()}/scripts/${path
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/")}`;
+  const response = await getWithTimeout(url);
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (Number(response.headers.get("content-length") ?? 0) > limit)
+    throw new Error("Script release file exceeds its limit.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > limit)
+    throw new Error("Script release file exceeds its limit.");
+  return bytes;
 }
 
 function getWithTimeout(

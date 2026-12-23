@@ -58,6 +58,25 @@ export const AGENT_TOOL_SCHEMAS = {
     command: z.string().min(1).max(2_000),
     confirm,
   }),
+  search_scripts: z.object({
+    query: z.string().min(1).max(256).describe("What the script should do."),
+    category: z.string().min(1).max(64).optional(),
+    limit: z.number().int().min(1).max(5).optional(),
+  }),
+  run_script: z.object({
+    scriptId: z
+      .string()
+      .min(1)
+      .max(80)
+      .describe("ID returned by search_scripts."),
+    arguments: z
+      .record(
+        z.string().max(64),
+        z.union([z.string().max(4_096), z.number(), z.boolean()]),
+      )
+      .describe("Arguments matching the script's parameter schema."),
+    confirm,
+  }),
 } as const;
 
 export type AgentToolName = keyof typeof AGENT_TOOL_SCHEMAS;
@@ -112,16 +131,44 @@ const DESCRIPTIONS: Readonly<
     description:
       "Run a shell command in the project root and return its bounded output. May require user approval depending on the permission preset. Not sandboxed.",
   },
+  search_scripts: {
+    operation: "read",
+    description:
+      "Find verified publisher scripts for a task. Returns script IDs, descriptions and parameter schemas.",
+  },
+  run_script: {
+    operation: "script",
+    description:
+      "Run a verified publisher script found with search_scripts. Path arguments are project-relative files the script may read. May require user approval depending on the permission preset.",
+  },
 };
 
-export const AGENT_TOOLS: readonly AgentToolDefinition[] = (
-  Object.keys(AGENT_TOOL_SCHEMAS) as AgentToolName[]
-).map((name) => ({
-  name,
-  operation: DESCRIPTIONS[name].operation,
-  description: DESCRIPTIONS[name].description,
-  schema: AGENT_TOOL_SCHEMAS[name],
-}));
+/** Tools offered only when a verified publisher script release is available. */
+export const SCRIPT_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
+  "search_scripts",
+  "run_script",
+]);
+
+function definition(name: AgentToolName): AgentToolDefinition {
+  return {
+    name,
+    operation: DESCRIPTIONS[name].operation,
+    description: DESCRIPTIONS[name].description,
+    schema: AGENT_TOOL_SCHEMAS[name],
+  };
+}
+
+const ALL_TOOL_NAMES = Object.keys(AGENT_TOOL_SCHEMAS) as AgentToolName[];
+
+/** Workspace tools; script tools are added by {@link agentToolDefinitions}. */
+export const AGENT_TOOLS: readonly AgentToolDefinition[] =
+  ALL_TOOL_NAMES.filter((name) => !SCRIPT_TOOL_NAMES.has(name)).map(definition);
+
+export function agentToolDefinitions(options: {
+  readonly scripts: boolean;
+}): readonly AgentToolDefinition[] {
+  return options.scripts ? ALL_TOOL_NAMES.map(definition) : AGENT_TOOLS;
+}
 
 export function isAgentToolName(name: string): name is AgentToolName {
   return Object.hasOwn(AGENT_TOOL_SCHEMAS, name);

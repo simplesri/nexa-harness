@@ -13,6 +13,7 @@ import { AgentToolHost, type PendingApprovalContext } from "./agentExecutor.js";
 import { AgentWorkspace } from "./agentTools.js";
 import { ApprovalBroker } from "./approvals.js";
 import type { Logger } from "./logging.js";
+import type { ScriptToolPort } from "./scriptRunner.js";
 import type { StoredRunEvent } from "./sessionStore.js";
 
 let root: string;
@@ -24,7 +25,10 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function harness(preset: PermissionPreset = "ask-tools") {
+function harness(
+  preset: PermissionPreset = "ask-tools",
+  scripts?: ScriptToolPort,
+) {
   const activities: ToolActivity[] = [];
   const audits: StoredRunEvent[] = [];
   const logs: unknown[] = [];
@@ -66,6 +70,7 @@ function harness(preset: PermissionPreset = "ask-tools") {
     audit: (event) => audits.push(event),
     diagnostics: async () => "No problems reported.",
     runCommand,
+    ...(scripts ? { scripts } : {}),
     logger,
     instrumentation,
   });
@@ -221,5 +226,41 @@ describe("AgentToolHost", () => {
     expect(recorded).not.toContain("secret-name");
     expect(recorded).not.toContain("canary-cmd");
     expect(h.audits).toHaveLength(2);
+  });
+
+  it("asks before running a publisher script and fails cleanly without the toolbox", async () => {
+    const run = vi.fn(async () => ({
+      ok: true,
+      content: '{"ok":true,"scriptId":"text.word_count","data":{"words":1}}',
+      detail: "Completed.",
+    }));
+    const scripts: ScriptToolPort = {
+      search: () => ({ ok: true, content: "{}", detail: "0 scripts" }),
+      run,
+    };
+    const scriptCall = call("run_script", "script", {
+      scriptId: "text.word_count",
+      arguments: { path: "a.txt" },
+    });
+    const h = harness("ask-tools", scripts);
+    const pending = h.host.execute(scriptCall, signal);
+    await h.answerNext("approve");
+    expect((await pending).status).toBe("succeeded");
+    expect(run).toHaveBeenCalledWith(
+      "text.word_count",
+      { path: "a.txt" },
+      signal,
+    );
+    expect(h.activities.at(-1)?.target).toBe(
+      'text.word_count {"path":"a.txt"}',
+    );
+
+    expect(
+      (await harness("read-only", scripts).host.execute(scriptCall, signal))
+        .status,
+    ).toBe("denied");
+    expect(
+      (await harness("autonomous").host.execute(scriptCall, signal)).status,
+    ).toBe("failed");
   });
 });

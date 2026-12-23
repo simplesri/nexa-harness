@@ -91,7 +91,7 @@ The platform is deliberately open to independently evolving, best-of-breed compo
 - A centralized cloud compute platform, mandatory LangSmith account, hosted API gateway or mandatory vector database.
 - An application domain platform, workflow-builder UI, Council scheduler or VS Code extension inside the runtime.
 - Rebuilding a full LangSmith, Langfuse, Phoenix, Promptfoo, Mem0 or terminal coding-agent product.
-- Arbitrary executable plugins downloaded through configuration.
+- Arbitrary executable plugins downloaded through configuration. The [Local Script Toolbox](../TOOLING/Local-Scripts-Simple-Design.md#10-nexa-delivery-roadmap) is a narrow exception for separately signed, reviewed publisher JavaScript. On Windows it currently runs under the Node permission model with explicit approval, not OS isolation; network blocking and isolation are [deferred](../../DIFFERED/Local-Script-Toolbox-Deferred.md). Configuration does not install plugins or grant permissions.
 - Self-modifying production executable logic, self-granted permissions, or unreviewed promotion of generated skills/configuration.
 - Migrating Flex-Chat away from DeepSeek Harness as a prerequisite.
 
@@ -399,7 +399,7 @@ Configuration rules:
 - No executable YAML tags, arbitrary expressions, network fetch directives, imported scripts, or secrets. Use bounded enumerations and schema-validated arguments.
 - Model feature flags and component IDs refer only to registered implementations. A new runtime kind, backend or algorithm requires reviewed software installation.
 - Recommended configuration is versioned, digest-verified, atomically staged, schema-validated and activated after compatibility checks. Keep last known-good version; support rollback and offline startup.
-- For optional Cloudflare distribution, distribute manifests and content snapshots only. No credentials, permissions or dynamically downloaded executable code. Use signed manifests or equivalently authenticated distribution and explicitly approved trust keys.
+- For optional Cloudflare configuration distribution, distribute manifests and declarative content snapshots. No credentials or permissions. Use signed manifests or equivalently authenticated distribution and explicitly approved trust keys. Any [toolbox script release](../TOOLING/Local-Scripts-Simple-Design.md#10-nexa-delivery-roadmap) staged by the same sync has a separate software trust gate before activation.
 - Manifest includes formatVersion, snapshotVersion, minimumRuntimeVersion, package/component compatibility, file hashes, timestamps and trust source. Do not silently activate broken or incompatible snapshots.
 - Resolve to an immutable spec per run: retain exact content or immutable artifact references and hashes for prompts, skill versions, effective profile, model catalog/pricing, graph version, and evaluation policy. Secrets are runtime references, not snapshot contents.
 - Pin execution semantics at run creation; policy changes and revocations can tighten a live run. On restart, verify compatible runtime/graph versions or offer an explicit compatible migration, not silent replay.

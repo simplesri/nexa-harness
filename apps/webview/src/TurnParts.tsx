@@ -159,6 +159,8 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
   edit_file: "Edit",
   delete_file: "Delete",
   run_command: "Run",
+  search_scripts: "Find script",
+  run_script: "Run script",
 };
 
 const STATUS_LABELS: Readonly<Record<ToolActivity["status"], string>> = {

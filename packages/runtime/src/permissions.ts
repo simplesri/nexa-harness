@@ -4,6 +4,7 @@ export const TOOL_OPERATIONS = [
   "modify",
   "delete",
   "terminal",
+  "script",
   "network",
   "mcp",
 ] as const;
@@ -43,7 +44,7 @@ export const PERMISSION_PRESET_DESCRIPTIONS: Readonly<
   "session-unrestricted":
     "Runs every tool without asking for this chat only; a new chat returns to the default.",
   autonomous:
-    "Runs every tool, including commands, without asking. Commands are not sandboxed.",
+    "Runs every tool, including commands and publisher scripts, without asking. Commands are not sandboxed.",
 };
 
 /** Presets that apply to the current chat only and are never persisted. */
@@ -70,6 +71,7 @@ export const GRANTABLE_OPERATIONS = [
   "modify",
   "delete",
   "terminal",
+  "script",
 ] as const;
 export type GrantableOperation = (typeof GRANTABLE_OPERATIONS)[number];
 
@@ -83,6 +85,7 @@ const ALLOW_WORKSPACE_TOOLS: Readonly<
   modify: "allow",
   delete: "allow",
   terminal: "allow",
+  script: "allow",
   // No network or MCP tools exist yet; they stay blocked until enforced at their boundary.
   network: "deny",
   mcp: "deny",
@@ -97,6 +100,7 @@ const PRESET_POLICY: Readonly<
     modify: "deny",
     delete: "deny",
     terminal: "deny",
+    script: "deny",
     network: "deny",
     mcp: "deny",
   },
@@ -106,6 +110,7 @@ const PRESET_POLICY: Readonly<
     modify: "ask",
     delete: "ask",
     terminal: "ask",
+    script: "ask",
     network: "deny",
     mcp: "deny",
   },
@@ -115,6 +120,7 @@ const PRESET_POLICY: Readonly<
     modify: "ask",
     delete: "ask",
     terminal: "ask",
+    script: "ask",
     network: "deny",
     mcp: "deny",
   },
@@ -124,6 +130,7 @@ const PRESET_POLICY: Readonly<
     modify: "allow",
     delete: "ask",
     terminal: "ask",
+    script: "ask",
     network: "deny",
     mcp: "deny",
   },

@@ -33,4 +33,15 @@ export default tseslint.config(
       "no-console": "error",
     },
   },
+  {
+    // Publisher toolbox scripts are standalone CommonJS run by Node under --permission.
+    files: ["tools/script-release/example-scripts/**/*.js"],
+    languageOptions: {
+      sourceType: "commonjs",
+      globals: { require: "readonly", process: "readonly" },
+    },
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
+    },
+  },
 );

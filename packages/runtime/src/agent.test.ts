@@ -83,6 +83,13 @@ describe("runAgentLoop", () => {
       steps: 2,
       toolCalls: 1,
       stopReason: "completed",
+      usage: {
+        inputTokens: 0,
+        outputTokens: 3,
+        cachedInputTokens: 0,
+        peakStepInputTokens: 0,
+        elidedResults: 0,
+      },
     });
     expect(tools.calls[0]).toMatchObject({
       name: "read_file",
@@ -164,6 +171,41 @@ describe("runAgentLoop", () => {
 });
 
 describe("runAgentLoop budgets", () => {
+  it("sums per-step usage and reports the largest step input", async () => {
+    const conversation = scripted([
+      {
+        chunks: [{ usage: { inputTokens: 1_000, cachedInputTokens: 0 } }],
+        calls: [{ id: "c1", name: "read_file", args: { path: "a.ts" } }],
+      },
+      {
+        chunks: [
+          {
+            usage: {
+              inputTokens: 4_000,
+              cachedInputTokens: 900,
+              outputTokens: 20,
+            },
+          },
+        ],
+        calls: [],
+      },
+    ]);
+    const result = await runAgentLoop(
+      { ...conversation, elidedResults: () => 2 },
+      {
+        executor: executor(() => ({ status: "succeeded", content: "x" })),
+        signal: new AbortController().signal,
+      },
+    );
+    expect(result.usage).toEqual({
+      inputTokens: 5_000,
+      outputTokens: 20,
+      cachedInputTokens: 900,
+      peakStepInputTokens: 4_000,
+      elidedResults: 2,
+    });
+  });
+
   it("stops with a budget reason before exceeding the tool-call limit", async () => {
     const conversation = scripted([
       {

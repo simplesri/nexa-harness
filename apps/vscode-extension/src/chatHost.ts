@@ -1373,6 +1373,16 @@ export class ChatHost implements WebviewViewProvider {
                   : "tool.invalid-arguments",
             }),
         });
+        this.#toolLogger.log("info", "agent.loop.finished", {
+          reason: `agent.${result.stopReason}`,
+          steps: result.steps,
+          count: result.toolCalls,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          cachedInputTokens: result.usage.cachedInputTokens,
+          peakInputTokens: result.usage.peakStepInputTokens,
+          elidedCount: result.usage.elidedResults,
+        });
         if (result.stopReason === "max-steps") {
           const note =
             "\n\n_Stopped after the maximum number of agent steps. Send another message to continue._";

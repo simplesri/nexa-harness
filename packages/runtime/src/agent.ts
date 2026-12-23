@@ -9,7 +9,7 @@ import type { BudgetResource, ResourceGovernor } from "./budget.js";
 import type { ToolOperation } from "./permissions.js";
 
 export const MAX_AGENT_STEPS = 24;
-export const MAX_TOOL_RESULT_CHARS = 30_000;
+export const MAX_TOOL_RESULT_CHARS = 20_000;
 
 const confirm = z
   .boolean()
@@ -151,16 +151,16 @@ const DESCRIPTIONS: Readonly<
   read_file: {
     operation: "read",
     description:
-      "Read a UTF-8 text file in the project, optionally limited to a 1-based line range.",
+      "Read a UTF-8 text file in the project, optionally limited to a 1-based line range. Use a line range for large files.",
   },
   list_directory: {
     operation: "read",
-    description: "List the entries of a project directory.",
+    description: "List the immediate entries of one project directory.",
   },
   search_text: {
     operation: "read",
     description:
-      "Search project text files for a literal string and return matching lines.",
+      "Search project source files for a literal string and return matching lines with paths and line numbers. Dependency and build folders are skipped; pass a subfolder as path to narrow results.",
   },
   get_diagnostics: {
     operation: "read",
@@ -317,12 +317,22 @@ export interface AgentLoopOptions {
   readonly onInvalidCall?: (call: ToolCall, reason: string) => void;
 }
 
+export interface AgentLoopUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+  /** Largest provider-reported input of a single model step. */
+  readonly peakStepInputTokens: number;
+  readonly elidedResults: number;
+}
+
 export interface AgentLoopResult {
   readonly text: string;
   readonly steps: number;
   readonly toolCalls: number;
   readonly stopReason: "completed" | "max-steps" | "budget";
   readonly budgetResource?: BudgetResource;
+  readonly usage: AgentLoopUsage;
 }
 
 function abortIfNeeded(signal: AbortSignal): void {
@@ -336,7 +346,7 @@ function abortIfNeeded(signal: AbortSignal): void {
 function bounded(content: string): string {
   return content.length <= MAX_TOOL_RESULT_CHARS
     ? content
-    : `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[truncated ${content.length - MAX_TOOL_RESULT_CHARS} characters]`;
+    : `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[truncated ${content.length - MAX_TOOL_RESULT_CHARS} characters; request a line range or a narrower query]`;
 }
 
 /** Runs model steps and sequential tool calls until the model answers without tools. */
@@ -348,6 +358,16 @@ export async function runAgentLoop(
   const parts: string[] = [];
   let toolCalls = 0;
   const governor = options.governor;
+  const totals = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    peakStepInputTokens: 0,
+  };
+  const usage = (): AgentLoopUsage => ({
+    ...totals,
+    elidedResults: conversation.elidedResults?.() ?? 0,
+  });
   const stopForBudget = (
     step: number,
     resource: BudgetResource,
@@ -357,6 +377,7 @@ export async function runAgentLoop(
     toolCalls,
     stopReason: "budget",
     budgetResource: resource,
+    usage: usage(),
   });
   for (let step = 1; step <= maxSteps; step += 1) {
     abortIfNeeded(options.signal);
@@ -370,9 +391,15 @@ export async function runAgentLoop(
       const chunk = next.value;
       if (chunk.usage !== undefined) {
         reportedUsage = true;
-        governor?.recordTokens(
-          (chunk.usage.inputTokens ?? 0) + (chunk.usage.outputTokens ?? 0),
+        const input = chunk.usage.inputTokens ?? 0;
+        totals.inputTokens += input;
+        totals.outputTokens += chunk.usage.outputTokens ?? 0;
+        totals.cachedInputTokens += chunk.usage.cachedInputTokens ?? 0;
+        totals.peakStepInputTokens = Math.max(
+          totals.peakStepInputTokens,
+          input,
         );
+        governor?.recordTokens(input + (chunk.usage.outputTokens ?? 0));
       }
       if (chunk.text !== undefined) {
         const prefix =
@@ -395,6 +422,7 @@ export async function runAgentLoop(
         steps: step,
         toolCalls,
         stopReason: "completed",
+        usage: usage(),
       };
     }
     const results = [];
@@ -420,6 +448,7 @@ export async function runAgentLoop(
     steps: maxSteps,
     toolCalls,
     stopReason: "max-steps",
+    usage: usage(),
   };
 }
 

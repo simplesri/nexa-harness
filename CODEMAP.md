@@ -6,7 +6,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/index.ts`
 
-- Re-exports `agent.ts`, `chat.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
+- Re-exports `agent.ts`, `chat.ts`, `contextEditing.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
 
 ### `src/protocol.ts`
 
@@ -31,8 +31,12 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 - `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts`, `run_script` and `skill`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (unconditional workspace tools), `agentToolDefinitions({ scripts, skills })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
 - `agentToolDefinitions({ scripts, skills, mcp, memory })` offers optional groups; `MCP_TOOL_NAMES` (`mcp_search_tools` read, `mcp_call_tool` `mcp`), `MEMORY_TOOL_NAMES` (`memory_recall` read, `memory_remember` `memory`); internal `optionalGroup`.
-- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions` (optional `governor: ResourceGovernor`), `AgentLoopResult` (`stopReason`: `completed` | `max-steps` | `budget`).
-- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, reserves each call on the governor and charges reported tokens, executes through the injected executor, bounds results, stops at the step cap, budget exhaustion or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions` (optional `governor: ResourceGovernor`), `AgentLoopUsage` (summed input/output/cached tokens, `peakStepInputTokens`, `elidedResults`), `AgentLoopResult` (`stopReason`: `completed` | `max-steps` | `budget`; `usage`).
+- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, reserves each call on the governor and charges reported tokens, aggregates per-step usage, executes through the injected executor, bounds results, stops at the step cap, budget exhaustion or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+
+### `src/contextEditing.ts`
+
+- `ToolResultPolicy`, `DEFAULT_TOOL_RESULT_POLICY` (keep last 2 steps, elide once 24K stale chars accumulate, keep a 600-char head), `ToolResultEntry`, `elisionMarker`, `elideStaleToolResults(entries, currentStep, policy)` — batch, in-place, cache-friendly elision of stale tool output inside one agent turn.
 
 ### `src/harnessSettings.ts`
 
@@ -72,11 +76,11 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/chat.ts`
 
-- Types: `PromptMessage`, `ModelUsage`, `ModelChunk`, `StreamingChatModel` (optional `startToolConversation(messages, tools)` for tool-capable adapters), `ModelFactory`.
+- Types: `PromptMessage`, `ModelUsage` (optional `cachedInputTokens` from `input_token_details.cache_read`), `ModelChunk`, `ToolCallingConversation` (optional `elidedResults()`), `StreamingChatModel` (optional `startToolConversation(messages, tools)` for tool-capable adapters; its history applies `elideStaleToolResults` before each step), `ModelFactory`.
 - `langChainMessages` — maps protocol roles to LangChain messages.
 - `chunkText` — extracts text from provider chunks.
 - `reasoningText` — extracts only provider-exposed reasoning text.
-- `usageOf` — reads valid provider-reported token counts.
+- `usageOf` / `isCount` — read valid provider-reported token counts.
 - `createLangChainModelFactory` — constructs the registered provider adapter and returns its stream interface.
 
 ### `src/configuration.ts`

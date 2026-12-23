@@ -15,7 +15,7 @@ export const MAX_AGENT_READ_BYTES = 256 * 1024;
 export const MAX_AGENT_WRITE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 500;
 const MAX_SEARCH_FILES = 5_000;
-const MAX_SEARCH_MATCHES = 200;
+const MAX_SEARCH_MATCHES = 100;
 const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const PROTECTED_SEGMENTS = new Set([".git", ".nexa"]);
 const SKIPPED_SEARCH_DIRECTORIES = new Set([
@@ -316,7 +316,7 @@ export class AgentWorkspace {
           ? "No matches."
           : matches.join("\n") +
             (matches.length >= MAX_SEARCH_MATCHES
-              ? "\n[match limit reached]"
+              ? "\n[match limit reached; narrow the query or path]"
               : ""),
     };
   }

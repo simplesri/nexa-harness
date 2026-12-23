@@ -247,6 +247,12 @@ export const LOG_FIELD_KEYS = [
   "issueCount",
   "count",
   "droppedCount",
+  "steps",
+  "inputTokens",
+  "outputTokens",
+  "cachedInputTokens",
+  "peakInputTokens",
+  "elidedCount",
   "errorCode",
   "reason",
   "messageType",
@@ -268,6 +274,12 @@ const LOG_COUNT_FIELDS = new Set<string>([
   "issueCount",
   "count",
   "droppedCount",
+  "steps",
+  "inputTokens",
+  "outputTokens",
+  "cachedInputTokens",
+  "peakInputTokens",
+  "elidedCount",
 ]);
 
 export type LogFields = Partial<
@@ -275,7 +287,19 @@ export type LogFields = Partial<
     "operationId" | "sessionId" | "runId" | "viewId" | "eventId" | "requestId",
     string
   > &
-    Record<"durationMs" | "issueCount" | "count" | "droppedCount", number> &
+    Record<
+      | "durationMs"
+      | "issueCount"
+      | "count"
+      | "droppedCount"
+      | "steps"
+      | "inputTokens"
+      | "outputTokens"
+      | "cachedInputTokens"
+      | "peakInputTokens"
+      | "elidedCount",
+      number
+    > &
     Record<
       | "errorCode"
       | "reason"

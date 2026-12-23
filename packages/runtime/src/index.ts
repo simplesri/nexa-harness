@@ -3,6 +3,7 @@ export * from "./budget.js";
 export * from "./compaction.js";
 export * from "./harnessSettings.js";
 export * from "./chat.js";
+export * from "./contextEditing.js";
 export * from "./configuration.js";
 export * from "./evaluation.js";
 export * from "./localScripts.js";

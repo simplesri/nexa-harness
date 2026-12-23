@@ -28,7 +28,8 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [protocol.ts](packages/runtime/src/protocol.ts) — validated, versioned host/webview event schemas.
 - [profiles.ts](packages/runtime/src/profiles.ts) — Ask/Plan/Agent prompt-profile instructions pinned per turn.
 - [profiles.test.ts](packages/runtime/src/profiles.test.ts) — Ask/Plan profile safety and output-shape tests.
-- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap).
+- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap, per-turn usage totals).
+- [contextEditing.ts](packages/runtime/src/contextEditing.ts) — Batch elision of stale tool results within an agent turn (controls quadratic input-token growth).
 - [permissions.ts](packages/runtime/src/permissions.ts) — the six Agent permission presets, labels/descriptions, operation policy table, grantable operations, `decidePermission`, strictness and legacy migration.
 - [agent.test.ts](packages/runtime/src/agent.test.ts) — agent loop, invalid calls, cancellation and permission policy tests.
 - [localScripts.ts](packages/runtime/src/localScripts.ts) — toolbox catalog validation, deterministic discovery and script argument validation (`parseLocalScriptArguments`).

@@ -19,6 +19,7 @@ import {
 } from "@nexa-commons/sdk/config";
 import { parseSkillMetadata } from "@nexa-commons/sdk/resources";
 import {
+  applyHarnessPreference,
   providerDefaultBaseUrl,
   recommendedModelsSchema,
   resolveEffectiveSettings,
@@ -27,6 +28,7 @@ import {
   userSettingsSchema,
   type EffectiveSettings,
   type EffectiveSkill,
+  type HarnessPreferenceKey,
   type PermissionPreset,
   type PublisherConfig,
   type RecommendedModel,
@@ -203,6 +205,22 @@ export class ConfigurationService {
       providerId,
       modelId,
     }));
+  }
+
+  /** Sets or clears (with `null`) one user harness preference. */
+  savePreference(
+    key: HarnessPreferenceKey,
+    value: number | boolean | null,
+  ): Promise<ConfigSnapshot> {
+    return this.#updateSettings(({ settings, userSettings }) => {
+      if (
+        key === "memory.enabled" &&
+        value === true &&
+        !settings.memory.available
+      )
+        throw new Error("The publisher has turned memory off for this app.");
+      return applyHarnessPreference(userSettings, key, value);
+    });
   }
 
   saveResourcePreference(

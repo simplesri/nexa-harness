@@ -37,6 +37,36 @@ export interface AgentPermissionState {
   readonly onGrantsChanged: () => void;
 }
 
+/** Result of an MCP or memory port; `content` goes to the model and is never logged. */
+export interface PortResult {
+  readonly ok: boolean;
+  readonly content: string;
+  readonly detail: string;
+}
+
+export interface McpToolPort {
+  search(args: Record<string, unknown>): PortResult;
+  call(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<PortResult>;
+}
+
+export interface MemoryToolPort {
+  recall(
+    query: string,
+    scope: "project" | "user" | "all",
+    signal: AbortSignal,
+  ): Promise<PortResult>;
+  remember(input: {
+    readonly content: string;
+    readonly scope: "project" | "user";
+    readonly category: string;
+  }): Promise<PortResult>;
+}
+
 export interface AgentExecutorPorts {
   readonly runId: string;
   readonly workspace: AgentWorkspace;
@@ -60,6 +90,10 @@ export interface AgentExecutorPorts {
     id: string | undefined,
     signal: AbortSignal,
   ) => Promise<string>;
+  /** Enabled, consented MCP servers; absent when none are connected. */
+  readonly mcp?: McpToolPort;
+  /** Present only when the user has turned memory on. */
+  readonly memory?: MemoryToolPort;
   readonly logger: Logger;
   readonly instrumentation: Instrumentation;
 }
@@ -259,6 +293,36 @@ export class AgentToolHost implements AgentToolExecutor {
         );
       }
 
+      if (call.operation === "mcp" || call.operation === "memory") {
+        const approved = await this.#approve(
+          call,
+          decision,
+          { command: target },
+          activity,
+          !confirmRequested,
+          signal,
+        );
+        if (!isApproved(approved))
+          return finish(
+            "rejected",
+            approved,
+            { status: "rejected", content: "" },
+            approved === "expired" ? "Approval expired." : "Rejected.",
+          );
+        activity("running");
+        const result = await this.#external(call, signal);
+        if (signal.aborted) throw signal.reason;
+        return finish(
+          result.ok ? "succeeded" : "failed",
+          approved,
+          {
+            status: result.ok ? "succeeded" : "failed",
+            content: result.content,
+          },
+          result.detail,
+        );
+      }
+
       const change = await this.#stage(call);
       const approved = await this.#approve(
         call,
@@ -433,9 +497,62 @@ export class AgentToolHost implements AgentToolExecutor {
           detail: id === undefined ? "skills listed" : "guidance read",
         };
       }
+      case "mcp_search_tools": {
+        const mcp = this.#ports.mcp;
+        if (mcp === undefined)
+          throw new AgentToolError(
+            "No MCP server is connected.",
+            "unavailable",
+          );
+        const result = mcp.search(args);
+        if (!result.ok) throw new AgentToolError(result.content, "invalid");
+        return { content: result.content, detail: result.detail };
+      }
+      case "memory_recall": {
+        const memory = this.#ports.memory;
+        if (memory === undefined)
+          throw new AgentToolError("Memory is turned off.", "unavailable");
+        const scope = optionalString(args["scope"]);
+        const result = await memory.recall(
+          String(args["query"]),
+          scope === "project" || scope === "user" ? scope : "all",
+          signal,
+        );
+        if (!result.ok) throw new AgentToolError(result.content, "invalid");
+        return { content: result.content, detail: result.detail };
+      }
       default:
         throw new AgentToolError("Unsupported read tool.", "unsupported");
     }
+  }
+
+  async #external(
+    call: ValidatedToolCall,
+    signal: AbortSignal,
+  ): Promise<PortResult> {
+    const args = call.args;
+    if (call.name === "mcp_call_tool") {
+      const mcp = this.#ports.mcp;
+      if (mcp === undefined)
+        throw new AgentToolError("No MCP server is connected.", "unavailable");
+      return mcp.call(
+        String(args["server"]),
+        String(args["tool"]),
+        (args["arguments"] ?? {}) as Record<string, unknown>,
+        signal,
+      );
+    }
+    if (call.name === "memory_remember") {
+      const memory = this.#ports.memory;
+      if (memory === undefined)
+        throw new AgentToolError("Memory is turned off.", "unavailable");
+      return memory.remember({
+        content: String(args["content"]),
+        scope: args["scope"] === "user" ? "user" : "project",
+        category: String(args["category"]),
+      });
+    }
+    throw new AgentToolError("Unsupported tool.", "unsupported");
   }
 
   async #stage(call: ValidatedToolCall): Promise<StagedChange> {
@@ -491,7 +608,14 @@ function targetOf(call: ValidatedToolCall): string {
           ? call.args["query"]
           : call.name === "skill"
             ? (call.args["id"] ?? "list")
-            : (call.args["path"] ?? ".");
+            : call.name === "mcp_call_tool"
+              ? `${String(call.args["server"])}/${String(call.args["tool"])} ${JSON.stringify(call.args["arguments"] ?? {})}`
+              : call.name === "mcp_search_tools" ||
+                  call.name === "memory_recall"
+                ? call.args["query"]
+                : call.name === "memory_remember"
+                  ? `${String(call.args["scope"])}: ${String(call.args["content"])}`
+                  : (call.args["path"] ?? ".");
   return String(value).slice(0, MAX_TOOL_TARGET_CHARS);
 }
 

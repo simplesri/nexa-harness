@@ -7,6 +7,7 @@ export const TOOL_OPERATIONS = [
   "script",
   "network",
   "mcp",
+  "memory",
 ] as const;
 export type ToolOperation = (typeof TOOL_OPERATIONS)[number];
 
@@ -72,6 +73,8 @@ export const GRANTABLE_OPERATIONS = [
   "delete",
   "terminal",
   "script",
+  "mcp",
+  "memory",
 ] as const;
 export type GrantableOperation = (typeof GRANTABLE_OPERATIONS)[number];
 
@@ -86,9 +89,10 @@ const ALLOW_WORKSPACE_TOOLS: Readonly<
   delete: "allow",
   terminal: "allow",
   script: "allow",
-  // No network or MCP tools exist yet; they stay blocked until enforced at their boundary.
+  // No network tool exists; it stays blocked until enforced at its boundary.
   network: "deny",
-  mcp: "deny",
+  mcp: "allow",
+  memory: "allow",
 };
 
 const PRESET_POLICY: Readonly<
@@ -103,6 +107,7 @@ const PRESET_POLICY: Readonly<
     script: "deny",
     network: "deny",
     mcp: "deny",
+    memory: "deny",
   },
   "ask-always": {
     read: "ask",
@@ -112,7 +117,8 @@ const PRESET_POLICY: Readonly<
     terminal: "ask",
     script: "ask",
     network: "deny",
-    mcp: "deny",
+    mcp: "ask",
+    memory: "ask",
   },
   "ask-tools": {
     read: "allow",
@@ -122,7 +128,8 @@ const PRESET_POLICY: Readonly<
     terminal: "ask",
     script: "ask",
     network: "deny",
-    mcp: "deny",
+    mcp: "ask",
+    memory: "ask",
   },
   "auto-edit": {
     read: "allow",
@@ -132,7 +139,8 @@ const PRESET_POLICY: Readonly<
     terminal: "ask",
     script: "ask",
     network: "deny",
-    mcp: "deny",
+    mcp: "ask",
+    memory: "allow",
   },
   "session-unrestricted": ALLOW_WORKSPACE_TOOLS,
   autonomous: ALLOW_WORKSPACE_TOOLS,

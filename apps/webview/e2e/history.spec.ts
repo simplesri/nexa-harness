@@ -115,10 +115,8 @@ test("renders effective resource preferences and sends only a user override", as
   page,
 }) => {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const server = page.getByRole("checkbox", {
-    name: "Example server (publisher)",
-  });
-  const skill = page.getByRole("checkbox", { name: "Review guide (user)" });
+  const server = page.getByRole("checkbox", { name: "Example server" });
+  const skill = page.getByRole("checkbox", { name: "Review guide" });
   await expect(server).toBeChecked();
   await expect(skill).not.toBeChecked();
   await server.click();

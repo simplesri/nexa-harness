@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  agentToolDefinitions,
   runAgentLoop,
   type AgentToolExecutor,
   type ValidatedToolCall,
@@ -10,6 +11,7 @@ import type {
   ToolCallingConversation,
   ToolResultMessage,
 } from "./chat.js";
+import { ResourceGovernor } from "./budget.js";
 import {
   decidePermission,
   migratePermissionPreset,
@@ -161,7 +163,66 @@ describe("runAgentLoop", () => {
   });
 });
 
+describe("runAgentLoop budgets", () => {
+  it("stops with a budget reason before exceeding the tool-call limit", async () => {
+    const conversation = scripted([
+      {
+        chunks: [{ usage: { inputTokens: 5 } }],
+        calls: [
+          { id: "c1", name: "read_file", args: { path: "a.ts" } },
+          { id: "c2", name: "read_file", args: { path: "b.ts" } },
+        ],
+      },
+    ]);
+    const session = new ResourceGovernor({ maxToolCalls: 10 });
+    const turn = session.child({ maxToolCalls: 1 });
+    const tools = executor(() => ({ status: "succeeded", content: "x" }));
+    const result = await runAgentLoop(conversation, {
+      executor: tools,
+      signal: new AbortController().signal,
+      governor: turn,
+    });
+    expect(result.stopReason).toBe("budget");
+    expect(result.budgetResource).toBe("toolCalls");
+    expect(tools.calls).toHaveLength(1);
+    expect(session.snapshot()).toMatchObject({
+      toolCalls: 1,
+      tokens: 5,
+      active: 0,
+      costKnown: false,
+    });
+  });
+
+  it("offers MCP and memory tools only when their groups are enabled", () => {
+    const names = (options: Parameters<typeof agentToolDefinitions>[0]) =>
+      agentToolDefinitions(options).map(({ name }) => name);
+    expect(names({ scripts: false })).not.toContain("mcp_call_tool");
+    expect(names({ scripts: false })).not.toContain("memory_remember");
+    expect(names({ scripts: false, mcp: true, memory: true })).toEqual(
+      expect.arrayContaining([
+        "mcp_search_tools",
+        "mcp_call_tool",
+        "memory_recall",
+        "memory_remember",
+      ]),
+    );
+  });
+});
+
 describe("decidePermission", () => {
+  it("governs MCP calls and memory writes per preset", () => {
+    const none = new Set<GrantableOperation>();
+    expect(decidePermission("read-only", "mcp", none)).toBe("deny");
+    expect(decidePermission("read-only", "memory", none)).toBe("deny");
+    expect(decidePermission("ask-tools", "mcp", none)).toBe("ask");
+    expect(decidePermission("ask-tools", "mcp", new Set(["mcp"]))).toBe(
+      "allow",
+    );
+    expect(decidePermission("auto-edit", "mcp", none)).toBe("ask");
+    expect(decidePermission("auto-edit", "memory", none)).toBe("allow");
+    expect(decidePermission("autonomous", "mcp", none)).toBe("allow");
+  });
+
   it("applies each preset and lets chat grants relax only ask", () => {
     const none = new Set<GrantableOperation>();
     expect(decidePermission("read-only", "modify", none)).toBe("deny");

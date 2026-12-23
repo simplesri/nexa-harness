@@ -4,7 +4,7 @@ Nexa Harness is a Windows-first VS Code coding-assistant extension with an appli
 
 ## Current implementation
 
-The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, host-owned project-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. Phase 5 adds **Agent** mode: model-invoked workspace tools with permission presets, exact-action approvals, native diffs, a reviewable **Changes** tab with per-change keep/undo and verified rollback, Problems diagnostics and approved terminal commands. Phase 6 has started with MCP and skill preferences and on-demand skill guidance. MCP connections, cloud observability, memory providers, Supervisor/Advisor surfaces, and voice are not implemented here.
+The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, host-owned project-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. Phase 5 adds **Agent** mode: model-invoked workspace tools with permission presets, exact-action approvals, native diffs, a reviewable **Changes** tab with per-change keep/undo and verified rollback, Problems diagnostics and approved terminal commands. Phase 6 adds MCP connections with per-endpoint consent, skill guidance, context estimates and compaction; Phase 7 adds per-turn and per-chat budgets and an **Execution** tree in Diagnostics; Phase 8 adds optional local project/user memory. Cloud observability, cloud memory providers, knowledge retrieval, React Flow graphs, Supervisor/Advisor surfaces and voice are not implemented here.
 
 Publisher configuration is a hard first-install prerequisite. The `nexa-harness` namespace is authored in `publisher-config-mgmt\apps\nexa-harness` (`templates\app-config\app-config.json` and `templates\prompts\assistant.md`). Publish a change by bumping its `version.txt` and running `publish.bat`; it is served from `https://flex-coding-agent-config.sriyell.workers.dev/config/nexa-harness/`. Existing valid cached configuration can be used offline.
 
@@ -12,7 +12,28 @@ Publisher configuration is a hard first-install prerequisite. The `nexa-harness`
 
 The publisher can define `mcpServers` (`id`, `name`, `endpoint`, optional `enabled`) and `skills` (`id`, `name`, optional `enabled`) in `app-config.json`. The same lists are accepted in `user\settings.json`: a matching user ID replaces the publisher definition; other IDs are combined. Settings toggles write only `resourceOverrides` to the user file. Entries default to off. Endpoints must be HTTPS or HTTP on loopback; credentials and launch commands are not supported in these entries.
 
-For skills, put guidance in `skills\<id>\SKILL.md` in the same zone as its definition (under the app directory for publisher skills, or under `user` for personal skills). In Agent mode the model can list enabled skills and request just the guidance it needs. Disabling a skill stops later reads, including in an active turn. Skill guidance does not run scripts or grant permissions. MCP preferences are saved but do not yet open connections or enable tool use.
+For skills, put guidance in `skills\<id>\SKILL.md` in the same zone as its definition (under the app directory for publisher skills, or under `user` for personal skills). In Agent mode the model can list enabled skills and request just the guidance it needs. Disabling a skill stops later reads, including in an active turn. Skill guidance does not run scripts or grant permissions.
+
+### MCP servers
+
+An enabled MCP server is not contacted until you click **Allow connection** in **Settings → MCP servers**. That permission is stored per endpoint, so a publisher endpoint change asks again; **Revoke permission** disconnects immediately. Each server row shows its state (needs permission, connecting, connected with its tool count, failed with a safe reason and **Reconnect**), its origin and whether it came from the publisher or your file. In Agent mode the model first searches the connected servers' tools (`mcp_search_tools`, a read) and then calls one (`mcp_call_tool`), which follows the MCP column of the permission table below. Arguments are checked against the tool's input schema, calls time out after **MCP call timeout** and results are bounded. Only Streamable HTTP servers are supported; stdio servers, authentication headers and secrets are not. The NexaCommons HTTP transport currently follows HTTP redirects, so allow only endpoints you trust.
+
+### Harness settings: context, budgets and memory
+
+**Settings** groups these as **Context**, **Budgets**, **MCP servers**, **Skills** and **Memory**, searchable with the rest. Each value shows whether it comes from **Default**, **Publisher** or **Your setting**; editing writes only that key to `user\settings.json`, and **Reset** removes your override. Changes apply from the next turn. Values outside the allowed range are rejected in the field and again by the host.
+
+| Section | Keys (`user\settings.json`)                                                                       |
+| ------- | ------------------------------------------------------------------------------------------------- |
+| Context | `context.autoCompact`, `context.compactThresholdPercent`, `context.keepRecentMessages`            |
+| Budgets | `budget.maxTurnSeconds`, `budget.maxToolCalls`, `budget.maxTurnTokens`, `budget.maxSessionTokens` |
+| Memory  | `memory.enabled` (your consent; user file only), `memory.retentionDays`, `memory.recallResults`   |
+| MCP     | `mcp.callTimeoutSeconds`                                                                          |
+
+The publisher can set the same keys (except `memory.enabled`) plus `memory.available: false` to turn memory off for the app. The publisher config schema is strict, so add these sections to the published `app-config.json` only after users have an extension build that includes them.
+
+- **Context and compaction.** The model strip shows `~N context (est.) · P%` when the model's context window is known; it is a character-based estimate, labelled as such. **Compact** (or automatic compaction before a turn once the threshold is reached) asks the selected model to summarize older messages, keeping the newest messages verbatim. The summary replaces those messages in later prompts only; the full history stays in History. Compaction uses tokens, which are counted in the chat total. It never runs during a turn, and a failure leaves the conversation unchanged and is reported. Automatic compaction is skipped when the model has no declared context window.
+- **Budgets.** An Agent turn stops cleanly at its time, tool-call or token limit and says which. All turns and compactions in a chat share the per-chat token budget; when it is used up, start a new chat or raise the limit. Budgets count provider-reported tokens only; requests that report no usage are counted separately, and cost is shown as unknown rather than zero.
+- **Memory.** Off by default. With **Use local memory** on, Agent can recall saved project or user memories (cited with ID, scope and date) and, subject to approval, save new ones. Project memory lives in `<project>\.nexa\data\memory` (trusted workspaces only); user memory lives in the extension's global storage. Nothing is uploaded. Content that looks like a credential is refused. In Settings you can list, edit, pin, delete or clear memories by scope (clearing asks twice). Unpinned memories older than the retention period are deleted. Turning memory off stops recall and saving immediately; existing records stay until you delete them.
 
 ## Development
 
@@ -72,14 +93,16 @@ Agent mode lets the model call workspace tools: read, list and search files, rea
 
 Choose what Agent may do without asking from the permissions dropdown next to the mode:
 
-| Preset                         | Read  | Create / Edit | Delete  | Terminal | Network / MCP |
-| ------------------------------ | ----- | ------------- | ------- | -------- | ------------- |
-| **Read-only**                  | allow | blocked       | blocked | blocked  | blocked       |
-| **Ask every time**             | ask   | ask           | ask     | ask      | blocked       |
-| **Ask to run tools** (default) | allow | ask           | ask     | ask      | blocked       |
-| **Auto-edit files**            | allow | allow         | ask     | ask      | blocked       |
-| **Unrestricted in session**    | allow | allow         | allow   | allow    | blocked       |
-| **Fully autonomous**           | allow | allow         | allow   | allow    | blocked       |
+| Preset                         | Read  | Create / Edit | Delete  | Terminal | MCP call | Save memory | Network |
+| ------------------------------ | ----- | ------------- | ------- | -------- | -------- | ----------- | ------- |
+| **Read-only**                  | allow | blocked       | blocked | blocked  | blocked  | blocked     | blocked |
+| **Ask every time**             | ask   | ask           | ask     | ask      | ask      | ask         | blocked |
+| **Ask to run tools** (default) | allow | ask           | ask     | ask      | ask      | ask         | blocked |
+| **Auto-edit files**            | allow | allow         | ask     | ask      | ask      | allow       | blocked |
+| **Unrestricted in session**    | allow | allow         | allow   | allow    | allow    | allow       | blocked |
+| **Fully autonomous**           | allow | allow         | allow   | allow    | allow    | allow       | blocked |
+
+MCP search and memory recall count as reads. MCP tools are offered only when a server is enabled **and** you allowed its connection in Settings; memory tools only when you turned memory on.
 
 - The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. A preset stored by an earlier version as "Ask before changes" migrates to **Ask to run tools**.
 - Under **Unrestricted in session** and **Fully autonomous**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.

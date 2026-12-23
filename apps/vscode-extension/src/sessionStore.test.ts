@@ -276,6 +276,20 @@ describe("SessionStore", () => {
       configDigest: "digest",
     });
     expect(history.deleteSession("other-workspace", session.id)).toBe(false);
+    history.saveCompaction(session.id, {
+      throughMessageId: "m0",
+      summary: "old",
+    });
+    history.saveCompaction(
+      session.id,
+      { throughMessageId: "m1", summary: "Greeting." },
+      "2026-01-01T00:00:00.000Z",
+    );
+    expect(history.getCompaction(session.id)).toEqual({
+      throughMessageId: "m1",
+      summary: "Greeting.",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
     expect(
       history.exportSession("workspace", session.id)?.messages,
     ).toHaveLength(1);
@@ -283,6 +297,7 @@ describe("SessionStore", () => {
     expect(history.getSession("workspace", session.id)).toBeUndefined();
     expect(history.listMessages(session.id)).toEqual([]);
     expect(history.listRunEvents(session.id)).toEqual([]);
+    expect(history.getCompaction(session.id)).toBeUndefined();
     expect(history.deleteSession("workspace", session.id)).toBe(false);
   });
 

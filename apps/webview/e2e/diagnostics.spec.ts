@@ -102,6 +102,11 @@ test("diagnostics inspector shows streamed events and queries logs", async ({
   await expect(
     page.getByRole("status").filter({ hasText: "Capture on" }),
   ).toContainText("1 events");
+  const tree = page.getByRole("tree", { name: "Operations" });
+  await expect(tree.getByRole("treeitem")).toContainText("model.stream");
+  await expect(tree.getByRole("treeitem")).toContainText("Completed");
+
+  await page.getByRole("tab", { name: "Events" }).click();
   const events = page.getByRole("list", { name: "Execution events" });
   await events
     .getByRole("button", { name: /llm\.request\.completed/u })

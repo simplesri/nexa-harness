@@ -77,6 +77,39 @@ afterEach(async () => {
   await rm(state.home, { recursive: true, force: true });
 });
 
+describe("harness preferences", () => {
+  it("layers user overrides over publisher values and refuses memory the publisher turned off", async () => {
+    const configPath = join(root, "app-config", "app-config.json");
+    const publisher = JSON.parse(await readFile(configPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    await put(
+      configPath,
+      JSON.stringify({
+        ...publisher,
+        budget: { maxToolCalls: 12 },
+        memory: { available: false },
+      }),
+    );
+    const config = await service();
+    expect(config.snapshot.settings.budget.maxToolCalls).toBe(12);
+
+    await config.savePreference("budget.maxToolCalls", 30);
+    expect((await service()).snapshot.settings.budget.maxToolCalls).toBe(30);
+    await expect(
+      config.savePreference("budget.maxToolCalls", 0),
+    ).rejects.toThrow("whole number");
+    await expect(config.savePreference("memory.enabled", true)).rejects.toThrow(
+      "turned memory off",
+    );
+
+    const cleared = await config.savePreference("budget.maxToolCalls", null);
+    expect(cleared.settings.budget.maxToolCalls).toBe(12);
+    expect(cleared.userSettings.budget).toBeUndefined();
+  });
+});
+
 describe("configured skills", () => {
   it("reads guidance on demand and applies disable immediately without losing concurrent settings", async () => {
     const config = await service();

@@ -20,6 +20,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `config.state` provider `recommendedModels` entries carry an optional `contextWindowTokens`.
 - `RESOURCE_SETTING_GROUPS` / `ResourceSettingGroup`, `ResourceSettingView`, internal `resourceSettingIdSchema` and `resourceSettingViewSchema`; `config.resource.set` writes one user preference and `config.state.resources` projects the effective catalog without endpoints.
 - Agent (Phase 5): `TOOL_ACTIVITY_STATUSES`, `ToolActivityStatus`, `MAX_TOOL_TARGET_CHARS`, `MAX_TOOL_ACTIVITIES`, `toolActivitySchema` / `ToolActivity`; `conversationMessageSchema.changes` (count-only `files`, `linesAdded`, `linesRemoved`, `commands`); webview messages `agent.permission.select`, `approval.respond` (`approve` | `approve-session` | `reject`), `approval.diff`, `agent.grants.revoke`; host events `agent.permission.state` (`preset`, offered `presets`, `grants`, `available`), `chat.tool` (no sequence; upsert by `callId`), and optional `run.tools` in `state.snapshot`.
+- Phases 6–8: re-exports `HARNESS_PREFERENCE_DESCRIPTORS`, `HARNESS_SECTIONS` and their types (browser-safe); `MCP_SERVER_STATES`, internal `mcpServerStatusSchema` / `McpServerStatus` (origin only); `MEMORY_SCOPES`, `MEMORY_CATEGORIES`, `MAX_MEMORY_VIEW_RECORDS`, `MAX_MEMORY_CONTENT_CHARS`, internal `memoryIdSchema`, `memoryRecordViewSchema` / `MemoryRecordView`, `preferenceViewSchema`; `COMPACTION_STATUSES`. Webview messages `config.preference.set` (`null` resets), `context.compact`, `mcp.consent`, `mcp.reconnect`, `memory.refresh`, `memory.update`, `memory.delete`, `memory.clear`; host events `mcp.status`, `memory.state`, `context.compaction`; `config.state.preferences`/`memoryAvailable`; `session.usage.estimatedHistoryTokens`/`compaction`.
 
 ### `src/permissions.ts`
 
@@ -29,8 +30,24 @@ This map points assistants to source symbols without implying that roadmap-only 
 ### `src/agent.ts`
 
 - `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts`, `run_script` and `skill`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (unconditional workspace tools), `agentToolDefinitions({ scripts, skills })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
-- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions`, `AgentLoopResult`.
-- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, executes through the injected executor, bounds results, stops at the step cap or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+- `agentToolDefinitions({ scripts, skills, mcp, memory })` offers optional groups; `MCP_TOOL_NAMES` (`mcp_search_tools` read, `mcp_call_tool` `mcp`), `MEMORY_TOOL_NAMES` (`memory_recall` read, `memory_remember` `memory`); internal `optionalGroup`.
+- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions` (optional `governor: ResourceGovernor`), `AgentLoopResult` (`stopReason`: `completed` | `max-steps` | `budget`).
+- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, reserves each call on the governor and charges reported tokens, executes through the injected executor, bounds results, stops at the step cap, budget exhaustion or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+
+### `src/harnessSettings.ts`
+
+- `HARNESS_SECTIONS` / `HarnessSection` (`context`, `budget`, `memory`, `mcp`), `HARNESS_PREFERENCE_KEYS` / `HarnessPreferenceKey`, `HarnessPreferenceDescriptor`, `HARNESS_PREFERENCE_DESCRIPTORS` (label, description, bounds and default per key; `memory.enabled` is `userOnly`), internal `num`, `descriptor`, `sectionSchema` (publisher adds `memory.available`).
+- `harnessPublisherFields`, `harnessUserFields` — zone schemas spread into the publisher/user config schemas.
+- `EffectiveHarnessSettings`, `HarnessPreferenceSource` (`user` | `publisher` | `default`), `HarnessPreferenceView`, `describeHarnessPreferences(publisher, user)`, `resolveHarnessSettings` (memory enabled only when available and user-consented), `validateHarnessPreference` (`null` clears), `applyHarnessPreference` (immutable single-key user-zone write).
+
+### `src/budget.ts`
+
+- `BUDGET_RESOURCES` / `BudgetResource`, `BudgetLimits`, `BudgetSnapshot` (`costKnown: false`), `BudgetLease`, `BudgetReservation`, `BUDGET_RESOURCE_LABELS`.
+- `ResourceGovernor` — constructor (`parent`, `now`), `child`, `exhausted`, `reserveToolCall` (all levels or none), `recordTokens` (`undefined` counts an unreported request), `snapshot`; private `#chain`, `#ownExhausted`.
+
+### `src/compaction.ts`
+
+- `MAX_COMPACTION_SUMMARY_CHARS`, `MAX_COMPACTION_INPUT_CHARS`, `estimateTokens` (chars/4), `shouldCompact`, `CompactableMessage`, `CompactionRecord`, `CompactionPlan`, `planCompaction` (continues after the previous compaction point and keeps the newest messages verbatim), `compactionPrompt`, `compactedPromptHistory` (summary replaces messages through `throughMessageId`).
 
 ### `src/localScripts.ts`
 
@@ -138,18 +155,19 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `ChatHost.#nextSequence`, `#getOrCreateSession`, `#appendRunEventIfPossible`, `#html`.
 - `createChatPanel` — opens the center-editor chat or settings panel.
 - `immutableSettings`, `isAbortError`, `safeErrorMessage` — host helpers.
+- Phases 6–8: fields `#mcp` (`McpManager`), `#memory` (`MemoryService`), `#compacting`; `#createMemory` (project memory only for a trusted root; user memory in global storage), `#sessionGovernor` (per-chat parent budget), `#emitBudgetExhausted`, `#liveMemoryPort` (re-checks consent per call; `memory.operation` instrumentation), `#estimateHistoryTokens`, `#manualCompact` (refused during a turn), `#compact(trigger, settings, apiKey)` (`completed` | `skipped` | `failed` | `cancelled`), `#recordCompactionUsage`, `#publishMemoryState(list?)`. `#prepareTurn` refuses an exhausted chat budget and runs automatic compaction; the Agent branch passes the MCP/memory ports and a child governor. Handlers for `config.preference.set`, `context.compact`, `mcp.consent`, `mcp.reconnect` and `memory.*`. Module function `contextWindow(snapshot, settings)`.
 
 ### `src/configurationService.ts`
 
-- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveReviewView`, `saveSettings`, `saveResourcePreference`, `readSkill` (contained read and live revocation), `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`, private `#updateSettings` (serialized validation and persistence).
+- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveReviewView`, `saveSettings`, `saveResourcePreference`, `savePreference` (one harness preference via `applyHarnessPreference`; `null` resets), `readSkill` (contained read and live revocation), `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`, private `#updateSettings` (serialized validation and persistence).
 - Type `ConfigSnapshot` (incl. `recommendedModels`).
 - Private methods: `#requireSnapshot`, `#loadSnapshot`, `#readModelCatalog`, `#saveSettings`.
 - Helpers: `publisherFolderRoot`, `getWithTimeout`, `readBoundedJson`, `readBoundedText`, `readBoundedResponseText`, `readUserSettings`, `readSystemPrompt`, `atomicWrite`, `isMissingFile`, `parseModelList`, `safeErrorMessage`.
 
 ### `src/sessionStore.ts`
 
-- Constants/types: `HISTORY_SCHEMA_VERSION` (5: v3 added `messages.duration_ms`, v4 count-only `messages.change_stats` JSON, v5 `messages.attachments` refs and host-only `messages.attachment_context`), `MEMORY_DATABASE`, `StoredRunEvent`, `StoredEvent`, `SessionSummary`, `HistoryPage`, `MessagePage`, `SessionExport`.
-- `SessionStore` property `persistent`; methods: constructor, `createSession`, `latestSession`, `getSession`, `searchSessions`, `searchPrompts`, `pageMessages`, `getPrompt`, `getMessage`, `exportSession`, `deleteSession`, `listMessages`, `listAttachmentContexts`, `appendMessage`, `startTurn` (optional attachment context), `finishTurn`, `appendRunEvent`, `listRunEvents`, `sessionUsage`, `close`. `sessionUsage` totals provider-reported run-event tokens and counts unreported turns, never estimating them; its context figure comes from the last finished run.
+- Constants/types: `HISTORY_SCHEMA_VERSION` (6: v3 added `messages.duration_ms`, v4 count-only `messages.change_stats` JSON, v5 `messages.attachments` refs and host-only `messages.attachment_context`, v6 `session_compactions`), `MEMORY_DATABASE`, `StoredRunEvent`, `StoredEvent`, `SessionSummary`, `HistoryPage`, `MessagePage`, `SessionExport`.
+- `SessionStore` property `persistent`; methods: constructor, `createSession`, `latestSession`, `getSession`, `searchSessions`, `searchPrompts`, `pageMessages`, `getPrompt`, `getMessage`, `exportSession`, `deleteSession`, `listMessages`, `listAttachmentContexts`, `appendMessage`, `startTurn` (optional attachment context), `finishTurn`, `appendRunEvent`, `listRunEvents`, `sessionUsage`, `getCompaction`, `saveCompaction`, `close`. `sessionUsage` totals provider-reported run-event tokens (including `context.compacted`) and counts unreported turns, never estimating them; its context figure comes from the last finished run.
 - Private methods: `#checkDatabase`, `#migrate` (transactional; adds missing columns after the create script), `#hasColumn`, `#nextOrdinal`, `#nextEventSequence`, `#insertMessage`, `#insertRunEvent`, `#transaction`.
 - Helpers: `openSessionStore`, `isCorruptDatabase`, `eventMetadata`, `tokenMetadata`, `sessionFromRow`, `roleColumn`, `eventTypeColumn`, `stringColumn`, `parseMetadata`, `optionalStringColumn`, `numberColumn`, `changeStatsColumn`, `attachmentsColumn`, `likePattern`, `messageFromRow`.
 
@@ -175,6 +193,13 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `src/approvals.ts`: `ApprovalDecision`, `ApprovalOutcome`, `ApprovalBroker<T>` — `request`, `context`, `respond` (false when unknown/answered/expired), `expireRun`.
 - `src/commandRunner.ts`: `COMMAND_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_CHARS`, `CommandResult`, `CommandOptions`, `ProcessOptions`, `ProcessResult`, `commandEnvironment` (drops secret-like and host variables), `runProcess` (shared spawn with timeout, abort and byte caps), `runShellCommand`; internals `SECRET_NAME`, `HOST_PREFIX`, `killTree` (`taskkill /T /F`), `BoundedBuffer` (`push`, `value`, `truncated`).
 - Tests: `src/agentTools.test.ts`, `src/agentExecutor.test.ts`, `src/approvals.test.ts`, `src/commandRunner.test.ts`.
+- `agentExecutor.ts` (Phase 6/8): `PortResult`, `McpToolPort` (`search`, `call`), `MemoryToolPort` (`recall`, `remember`), `AgentExecutorPorts.mcp`/`.memory`; private `#external` runs approved MCP calls and memory saves after `decidePermission` and approvals.
+
+### MCP and memory host modules (Phases 6 and 8)
+
+- `src/mcpManager.ts`: `MCP_CONSENT_KEY`, `McpClientHandle`, `McpClientFactory`, `ConsentStore`. `McpManager` — constructor, `reconcile` (connects only enabled, consented servers; consent keyed to the endpoint), `setConsent`, `reconnect`, `statuses`, `port`, `dispose`; private `#consents`, `#consented`, `#connect`, `#close`, `#publish`, `#namespaces`, `#search` (NexaCommons `buildMcpNamespaces`/`searchMcpNamespaces`), `#call` (validates, times out, bounds results). `validateArguments`; internals `defaultFactory`, `Connection`, `safeOrigin`, `bounded`, `raceAbort`.
+- `src/memoryService.ts`: `looksLikeSecret`, `MemoryServiceOptions`. `MemoryService` — constructor (NexaCommons `FileMemoryProvider` per scope), `hasProjectScope`, `setRetentionDays`, `purgeExpired`, `list`, `remember` (rejects secrets), `update`, `delete`, `clear`, `recall`, `port`, `dispose`; private `#init`, `#scopeId`, `#provider`, `#find`. Internals `SECRET_PATTERNS`, `PROJECT_SCOPE_ID`, `view`.
+- Tests: `src/harnessServices.test.ts`.
 
 ### Local Script Toolbox host modules (Windows)
 
@@ -213,7 +238,12 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `UsageStrip`, `UsageStripProps`: the model-strip items after Change. Internals:
   - `StripItem` — a pipe separator plus a `title` tooltip and `sr-only` detail.
   - `useMinuteClock` — re-renders each wall-clock minute.
-- `formatTokens` and internal `trimDecimal` — compact `12.4K`/`1M` counts.
+- `formatTokens` and internal `trimDecimal` — compact `12.4K`/`1M` counts; `contextLabel(estimated, window)` — `~12K context (est.) · 40%`.
+
+### `src/HarnessSettings.tsx` and `src/executionTree.ts`
+
+- `HarnessSettings({ config, mcp, memory, query })`, `HarnessSettingsProps`, `visibleHarnessSections(query, config)`; internals `SectionId`, `SECTIONS`, `SOURCE_LABELS`, `MCP_STATE_LABELS`, `SCOPE_TITLES`, `descriptorsFor`, `sectionMatches`, `SourceBadge`, `ResetButton`, `PreferenceField` (checkbox, or number committed on blur/Enter with range error), `ResourceToggles`, `McpServers`, `MemoryRecords` (two-step clear), `MemoryRow` (edit, pin, delete).
+- `buildExecutionTree(operations)`, `ExecutionNode`, `ExecutionRun`; internals `MAX_DEPTH`, `reachesSelf`, `byStart`. Tests: `src/executionTree.test.ts`.
 - `deepSeekBilling(now, timeZone?)` returns `DeepSeekBilling`: `peak`, `label`, `title`, `nextChangeAt`. Related exports and internals:
   - Export `isDeepSeekPeak`.
   - Internal `PEAK_WINDOWS_UTC`.
@@ -258,7 +288,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/Diagnostics.tsx` and `src/ErrorBoundary.tsx`
 
-- `Diagnostics` — observer subscription lifecycle, health, operation counts, events tab and filters; `reduceObserver` applies snapshot/events/reset/health messages.
+- `Diagnostics` — observer subscription lifecycle, health, operation counts, the default Execution tab, events tab and filters; `reduceObserver` applies snapshot/events/reset/health messages.
+- `ExecutionView` (newest 30 runs), `ExecutionItem` (tree item with status, duration, error code, anomaly), `STATUS_LABELS`, `formatDuration`.
 - `HealthSummary`, `EventDetail`, `optionalField`, `LogsView` (keyset paging, request correlation, unavailable state).
 - `ErrorBoundary` — `getDerivedStateFromError`, reports `webview.error.render` and offers retry.
 
@@ -266,5 +297,5 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 - `src/main.tsx` installs error reporting and mounts `App` inside `ErrorBoundary`.
 - `vite.config.ts` builds static webview assets into the extension's `media` folder.
-- `playwright.config.ts`, `e2e/chat.spec.ts`, `e2e/diagnostics.spec.ts`, `e2e/history.spec.ts`, `e2e/phase4.spec.ts`, `e2e/agent.spec.ts` — browser smoke coverage using a stub VS Code bridge.
+- `playwright.config.ts`, `e2e/chat.spec.ts`, `e2e/diagnostics.spec.ts`, `e2e/history.spec.ts`, `e2e/phase4.spec.ts`, `e2e/agent.spec.ts`, `e2e/review.spec.ts`, `e2e/harness.spec.ts` — browser smoke coverage using a stub VS Code bridge.
 - `vitest.config.ts` — keeps Playwright specs out of Vitest discovery.

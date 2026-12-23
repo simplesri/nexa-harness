@@ -51,6 +51,9 @@ export const OPERATION_FAMILIES = {
   "workspace.file": "extension",
   "tool.call": "tool",
   "agent.run": "agent",
+  "mcp.connection": "tool",
+  "context.compaction": "context",
+  "memory.operation": "storage",
 } as const satisfies Record<string, OperationKind>;
 export type OperationFamily = keyof typeof OPERATION_FAMILIES;
 
@@ -65,6 +68,8 @@ const STANDALONE_EVENTS = {
   "approval.decided": "approval",
   "permission.decided": "decision",
   "config.reloaded": "system",
+  "budget.exhausted": "resource",
+  "mcp.consent.changed": "decision",
   "webview.connected": "system",
   "webview.disconnected": "system",
   "webview.message.rejected": "system",
@@ -141,6 +146,9 @@ export const EVENT_PAYLOAD_KEYS = [
   "operation",
   "decision",
   "preset",
+  "resource",
+  "trigger",
+  "scope",
 ] as const;
 export type EventPayloadKey = (typeof EVENT_PAYLOAD_KEYS)[number];
 

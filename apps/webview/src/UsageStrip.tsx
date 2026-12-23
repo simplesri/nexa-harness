@@ -57,6 +57,8 @@ function StripItem(props: {
 export interface UsageStripProps {
   readonly providerId: string | undefined;
   readonly usage: SessionUsage | undefined;
+  /** Publisher-declared window for the selected model, when known. */
+  readonly contextWindowTokens?: number | undefined;
   /** Usage already reported by the in-flight turn, not yet persisted. */
   readonly live?: {
     readonly inputTokens?: number;
@@ -94,6 +96,33 @@ export function UsageStrip(props: UsageStripProps) {
         />
       )}
       <StripItem className="tokens" label={tokensLabel} detail={tokensDetail} />
+      {usage?.estimatedHistoryTokens !== undefined && (
+        <StripItem
+          className="context-estimate"
+          label={contextLabel(
+            usage.estimatedHistoryTokens,
+            props.contextWindowTokens,
+          )}
+          detail={
+            `Estimated size of the conversation history the next prompt re-sends (about 4 characters per token; not provider-reported)` +
+            (props.contextWindowTokens === undefined
+              ? ". The model's context window is not declared, so automatic compaction is off."
+              : ` out of a ${formatTokens(props.contextWindowTokens)}-token window.`) +
+            (usage.compaction === undefined
+              ? ""
+              : ` Earlier messages were summarized on ${new Date(usage.compaction.createdAt).toLocaleString()}; the full history is still saved.`)
+          }
+        />
+      )}
     </>
   );
+}
+
+export function contextLabel(
+  estimated: number,
+  windowTokens: number | undefined,
+): string {
+  const base = `~${formatTokens(estimated)} context (est.)`;
+  if (windowTokens === undefined || windowTokens <= 0) return base;
+  return `${base} · ${Math.min(999, Math.round((estimated / windowTokens) * 100))}%`;
 }

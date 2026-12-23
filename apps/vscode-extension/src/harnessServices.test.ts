@@ -1,0 +1,205 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  EffectiveMcpServer,
+  McpServerStatus,
+} from "@nexa-harness/runtime";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Logger } from "./logging.js";
+import {
+  MCP_CONSENT_KEY,
+  McpManager,
+  validateArguments,
+  type McpClientHandle,
+} from "./mcpManager.js";
+import { MemoryService, looksLikeSecret } from "./memoryService.js";
+
+const logger = { log: vi.fn() } as Pick<Logger, "log"> as Logger;
+
+function memento(initial: Record<string, unknown> = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    get: <T>(key: string) => values.get(key) as T | undefined,
+    update: (key: string, value: unknown) => {
+      values.set(key, value);
+      return Promise.resolve();
+    },
+    values,
+  };
+}
+
+const server: EffectiveMcpServer = {
+  id: "docs",
+  name: "Docs",
+  enabled: true,
+  endpoint: "https://mcp.example.test/mcp",
+  source: "publisher",
+};
+
+function fakeClient(): McpClientHandle & { readonly calls: unknown[] } {
+  const calls: unknown[] = [];
+  return {
+    calls,
+    start: () =>
+      Promise.resolve([
+        {
+          name: "lookup",
+          description: "Look up documentation for a library",
+          inputSchema: {
+            type: "object",
+            required: ["topic"],
+            properties: { topic: { type: "string" } },
+          },
+        },
+      ]),
+    callTool: (name, args) => {
+      calls.push({ name, args });
+      return Promise.resolve({ text: "found", isError: false });
+    },
+    dispose: () => Promise.resolve(),
+  };
+}
+
+describe("McpManager", () => {
+  it("connects only after endpoint-bound consent and re-checks enablement before calls", async () => {
+    const consent = memento();
+    const client = fakeClient();
+    const factory = vi.fn(() => client);
+    let statuses: readonly McpServerStatus[] = [];
+    const manager = new McpManager({
+      consent,
+      logger,
+      factory,
+      onStatus: (next) => (statuses = next),
+    });
+    manager.reconcile([server], 60);
+    expect(factory).not.toHaveBeenCalled();
+    expect(statuses[0]).toMatchObject({
+      state: "needs-consent",
+      origin: "https://mcp.example.test",
+    });
+    expect(manager.port()).toBeUndefined();
+
+    await manager.setConsent("docs", true);
+    expect(consent.values.get(MCP_CONSENT_KEY)).toEqual({
+      docs: server.endpoint,
+    });
+    await vi.waitFor(() => expect(statuses[0]?.state).toBe("connected"));
+    const port = manager.port();
+    expect(port?.search({ query: "documentation" }).content).toContain(
+      "lookup",
+    );
+    const signal = new AbortController().signal;
+    expect((await port!.call("docs", "lookup", {}, signal)).content).toContain(
+      "Missing required arguments: topic",
+    );
+    expect(
+      (await port!.call("docs", "lookup", { topic: "zod" }, signal)).ok,
+    ).toBe(true);
+
+    manager.reconcile([{ ...server, enabled: false }], 60);
+    expect(
+      (await port!.call("docs", "lookup", { topic: "zod" }, signal)).ok,
+    ).toBe(false);
+    expect(client.calls).toHaveLength(1);
+
+    manager.reconcile([{ ...server, endpoint: "https://other.test/mcp" }], 60);
+    expect(statuses[0]?.state).toBe("needs-consent");
+    await manager.dispose();
+  });
+
+  it("validates required arguments and top-level JSON types", () => {
+    const schema = {
+      required: ["n"],
+      properties: { n: { type: "integer" }, tags: { type: "array" } },
+      additionalProperties: false,
+    };
+    expect(validateArguments(schema, { n: 1, tags: [] })).toBeUndefined();
+    expect(validateArguments(schema, { n: 1.5 })).toContain("integer");
+    expect(validateArguments(schema, { n: 1, extra: true })).toContain(
+      "Unknown argument",
+    );
+  });
+});
+
+describe("MemoryService", () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    await Promise.all(
+      roots.map((root) => rm(root, { recursive: true, force: true })),
+    );
+    roots.length = 0;
+  });
+
+  async function service(now = () => Date.now()) {
+    const root = await mkdtemp(join(tmpdir(), "nexa-memory-"));
+    roots.push(root);
+    return {
+      root,
+      create: () =>
+        new MemoryService({
+          projectRoot: join(root, "project"),
+          userRoot: join(root, "user"),
+          logger,
+          now,
+        }),
+    };
+  }
+
+  it("never restores a deleted record and refuses secrets", async () => {
+    const { create } = await service();
+    const first = create();
+    const saved = await first.remember({
+      content: "Use pnpm for every package command.",
+      scope: "project",
+      category: "convention",
+    });
+    await expect(
+      first.remember({
+        content: "api_key = sk-abcdefghijklmnopqrstuv",
+        scope: "user",
+        category: "preference",
+      }),
+    ).rejects.toThrow("secret");
+    expect(await first.delete(saved.id)).toBe(true);
+    await first.dispose();
+
+    const reopened = create();
+    expect((await reopened.list()).records).toEqual([]);
+    const recall = await reopened
+      .port(() => 5)
+      .recall("pnpm", "all", new AbortController().signal);
+    expect(recall.content).toBe("No saved memories matched.");
+    await reopened.dispose();
+  });
+
+  it("cites recalled records and purges unpinned records past retention", async () => {
+    // The provider stamps records with the real clock; only the purge cutoff is faked.
+    let now = Date.now();
+    const { create } = await service(() => now);
+    const memory = create();
+    await memory.remember({
+      content: "The API layer lives in packages/runtime.",
+      scope: "project",
+      category: "architecture-decision",
+    });
+    const recall = await memory
+      .port(() => 5)
+      .recall("runtime", "project", new AbortController().signal);
+    expect(recall.content).toMatch(
+      /\[memory \S+ \| project \| architecture-decision \| source agent \| updated \d{4}-\d{2}-\d{2}\]/u,
+    );
+
+    memory.setRetentionDays(1);
+    now += 10 * 86_400_000;
+    expect(await memory.purgeExpired()).toBe(1);
+    expect((await memory.list()).records).toEqual([]);
+    await memory.dispose();
+  });
+
+  it("detects common credential shapes", () => {
+    expect(looksLikeSecret("ghp_abcdefghijklmnopqrstuvwxyz0123")).toBe(true);
+    expect(looksLikeSecret("Prefer tabs over spaces.")).toBe(false);
+  });
+});

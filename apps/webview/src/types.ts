@@ -30,5 +30,19 @@ export interface ConfigurationState {
         readonly skills: readonly ResourceSettingView[];
       }
     | undefined;
+  readonly preferences?: readonly PreferenceView[] | undefined;
+  readonly memoryAvailable?: boolean | undefined;
 }
-import type { ResourceSettingView } from "@nexa-harness/runtime/protocol";
+
+export interface MemoryState {
+  readonly enabled: boolean;
+  readonly available: boolean;
+  readonly records: readonly MemoryRecordView[];
+  readonly truncated: boolean;
+  readonly message?: string | undefined;
+}
+import type {
+  MemoryRecordView,
+  PreferenceView,
+  ResourceSettingView,
+} from "@nexa-harness/runtime/protocol";

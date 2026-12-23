@@ -5,6 +5,12 @@ import {
   PERMISSION_PRESETS,
   type PermissionPreset,
 } from "./permissions.js";
+import {
+  harnessPublisherFields,
+  harnessUserFields,
+  resolveHarnessSettings,
+  type EffectiveHarnessSettings,
+} from "./harnessSettings.js";
 
 /** Code-owned bounds; configuration may tune attachments only inside them. */
 export const ATTACHMENT_LIMITS = {
@@ -199,6 +205,7 @@ export const publisherConfigSchema = z
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
     ...resourceConfigFields,
+    ...harnessPublisherFields,
   })
   .strict()
   .superRefine((config, context) => {
@@ -233,6 +240,7 @@ export const userSettingsSchema = z
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
     ...resourceConfigFields,
+    ...harnessUserFields,
     resourceOverrides: z
       .object({
         mcpServers: resourceOverridesSchema.optional(),
@@ -358,7 +366,7 @@ export interface EffectiveAttachmentSettings {
   readonly maxTotalBytes: number;
 }
 
-export interface EffectiveSettings {
+export interface EffectiveSettings extends EffectiveHarnessSettings {
   readonly provider: ProviderConfig & { readonly baseUrl: string };
   readonly modelId: string;
   readonly temperature: number;
@@ -484,5 +492,6 @@ export function resolveEffectiveSettings(
       userSettings.skills,
       userSettings.resourceOverrides?.skills,
     ),
+    ...resolveHarnessSettings(publisher, userSettings),
   });
 }

@@ -8,6 +8,12 @@ const common = {
   external: ["vscode", "node:*"],
   sourcemap: true,
   packages: "bundle",
+  // Bundled ESM dependencies (e.g. NexaCommons resources) evaluate
+  // `new URL(..., import.meta.url)` at load; CJS output leaves it undefined.
+  banner: {
+    js: 'const __nexaImportMetaUrl = require("node:url").pathToFileURL(__filename).href;',
+  },
+  define: { "import.meta.url": "__nexaImportMetaUrl" },
 };
 
 await Promise.all([

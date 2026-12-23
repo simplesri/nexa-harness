@@ -82,7 +82,7 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [databaseSink.ts](apps/vscode-extension/src/databaseSink.ts) — bounded, batched queue to the SQLite worker with health, backoff and shutdown drain.
 - [observabilityWorker.ts](apps/vscode-extension/src/observabilityWorker.ts) — worker-thread SQLite schema, writes, retention and keyset log queries.
 - [logging.test.ts](apps/vscode-extension/src/logging.test.ts) and [observability.test.ts](apps/vscode-extension/src/observability.test.ts) — canary privacy, routing, overrides, project scoping, pruning, junction containment, SQLite paging/correlation and worker failure.
-- [build.mjs](apps/vscode-extension/build.mjs) — extension-host and observability-worker bundle configuration.
+- [build.mjs](apps/vscode-extension/build.mjs) — extension-host and observability-worker bundle configuration, including the `import.meta.url` shim and a post-build bundle load check.
 - [SessionStore tests](apps/vscode-extension/src/sessionStore.test.ts) and [project tests](apps/vscode-extension/src/project.test.ts) — persistence, history search/paging/delete, migration, recovery and scope regressions.
 - [historyExport tests](apps/vscode-extension/src/historyExport.test.ts) and [workspaceLinks tests](apps/vscode-extension/src/workspaceLinks.test.ts) — export format and file-reference containment.
 - [workspaceFiles tests](apps/vscode-extension/src/workspaceFiles.test.ts) — traversal/junction reads, symlink collisions, exclusive concurrent creation, file-name rules and Mermaid/code artifact extraction.

@@ -25,4 +25,4 @@ Rebuild (`pnpm build`), press F5, and confirm the extension activates and the Ne
 
 ## Remaining
 
-- Add a bundle-load smoke check to the build or test scripts so CommonJS/ESM mismatches are caught automatically.
+- ~~Add a bundle-load smoke check~~ Done at 17:50 EST: `build.mjs` now loads the bundle with a stub `vscode` module after every build and exits 1 if it fails (verified: removing the fix makes the build fail with `ERR_INVALID_URL`). F5 runs `pnpm build` as its `preLaunchTask`, so a broken bundle stops the launch.

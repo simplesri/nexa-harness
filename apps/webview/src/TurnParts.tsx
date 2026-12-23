@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { ToolActivity } from "@nexa-harness/runtime/protocol";
 import { send } from "./bridge.js";
+import { reviewPathKey, useReviewPaths } from "./ChangesPanel.js";
 import { MessageContent } from "./MessageContent.js";
 import { sectionCopyText, splitReplySections } from "./replySections.js";
+
+const WRITE_TOOLS = new Set(["create_file", "edit_file", "delete_file"]);
 
 /** Small icon button that copies the exact source text (Markdown kept). */
 export function CopyButton({
@@ -143,5 +147,125 @@ export function ReasoningBlock({
         {text}
       </pre>
     </section>
+  );
+}
+
+const TOOL_LABELS: Readonly<Record<string, string>> = {
+  read_file: "Read",
+  list_directory: "List",
+  search_text: "Search",
+  get_diagnostics: "Problems",
+  create_file: "Create",
+  edit_file: "Edit",
+  delete_file: "Delete",
+  run_command: "Run",
+};
+
+const STATUS_LABELS: Readonly<Record<ToolActivity["status"], string>> = {
+  running: "Running",
+  "awaiting-approval": "Needs approval",
+  succeeded: "Done",
+  failed: "Failed",
+  rejected: "Rejected",
+  denied: "Blocked",
+};
+
+/** Agent tool calls for one turn; approval buttons appear only while a call waits. */
+export function ToolActivityList({
+  activities,
+}: {
+  readonly activities: readonly ToolActivity[];
+}) {
+  const inReview = useReviewPaths();
+  if (activities.length === 0) return null;
+  return (
+    <ul className="tool-activity-list" aria-label="Agent actions">
+      {activities.map((activity) => (
+        <li
+          key={activity.callId}
+          className={`tool-activity tool-${activity.status}`}
+        >
+          <div className="tool-activity-line">
+            <span className="tool-activity-name">
+              {TOOL_LABELS[activity.tool] ?? activity.tool}
+            </span>
+            <code className="tool-activity-target" title={activity.target}>
+              {activity.target}
+            </code>
+            <span className="tool-activity-status">
+              {STATUS_LABELS[activity.status]}
+              {activity.detail ? ` · ${activity.detail}` : ""}
+            </span>
+          </div>
+          {activity.status === "awaiting-approval" &&
+            activity.approval !== undefined && (
+              <ApprovalActions approval={activity.approval} />
+            )}
+          {activity.status === "succeeded" &&
+            WRITE_TOOLS.has(activity.tool) &&
+            inReview.has(reviewPathKey(activity.target)) && (
+              <div className="tool-approval">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() =>
+                    send({ type: "review.open", path: activity.target })
+                  }
+                >
+                  Review change
+                </button>
+              </div>
+            )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ApprovalActions({
+  approval,
+}: {
+  readonly approval: NonNullable<ToolActivity["approval"]>;
+}) {
+  const respond = (decision: "approve" | "approve-session" | "reject") =>
+    send({ type: "approval.respond", approvalId: approval.id, decision });
+  return (
+    <div className="tool-approval" role="group" aria-label="Approve action">
+      {approval.hasDiff && (
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() =>
+            send({ type: "approval.diff", approvalId: approval.id })
+          }
+        >
+          View diff
+        </button>
+      )}
+      <button
+        type="button"
+        className="approve-button"
+        onClick={() => respond("approve")}
+      >
+        Approve
+      </button>
+      {approval.canGrantSession && (
+        <button
+          type="button"
+          className="secondary-button"
+          title="Allow this kind of change for the rest of this chat"
+          onClick={() => respond("approve-session")}
+        >
+          Allow for chat
+        </button>
+      )}
+      <button
+        type="button"
+        className="secondary-button"
+        onClick={() => respond("reject")}
+      >
+        Reject
+      </button>
+    </div>
   );
 }

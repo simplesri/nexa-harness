@@ -24,8 +24,11 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 
 - [index.ts](packages/runtime/src/index.ts) — runtime public exports.
 - [protocol.ts](packages/runtime/src/protocol.ts) — validated, versioned host/webview event schemas.
-- [profiles.ts](packages/runtime/src/profiles.ts) — Ask/Plan prompt-profile instructions pinned per turn.
+- [profiles.ts](packages/runtime/src/profiles.ts) — Ask/Plan/Agent prompt-profile instructions pinned per turn.
 - [profiles.test.ts](packages/runtime/src/profiles.test.ts) — Ask/Plan profile safety and output-shape tests.
+- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap).
+- [permissions.ts](packages/runtime/src/permissions.ts) — the six Agent permission presets, labels/descriptions, operation policy table, grantable operations, `decidePermission`, strictness and legacy migration.
+- [agent.test.ts](packages/runtime/src/agent.test.ts) — agent loop, invalid calls, cancellation and permission policy tests.
 - [chat.ts](packages/runtime/src/chat.ts) — LangChain provider adapters and stream normalization.
 - [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution.
 - [settings.ts](packages/runtime/src/settings.ts) — shared numeric setting bounds/descriptors, validation and settings search used by schemas, protocol and UI.
@@ -44,13 +47,22 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 
 ## VS Code extension host — `apps/vscode-extension`
 
-- [extension.ts](apps/vscode-extension/src/extension.ts) — activation, commands, panel registration and project-root changes.
-- [chatHost.ts](apps/vscode-extension/src/chatHost.ts) — shared host-owned chat/session state, streaming, cancellation and webview bridge.
+- [extension.ts](apps/vscode-extension/src/extension.ts) — activation, commands (including **Attach to Nexa**), panel registration and project-root changes.
+- [chatHost.ts](apps/vscode-extension/src/chatHost.ts) — shared host-owned chat/session state, streaming, cancellation, webview bridge, attachments (picker, drop, current editor file, read on send) and Agent turns (configured/session permission presets, approvals, proposed-diff provider, diagnostics, commands).
+- [agentTools.ts](apps/vscode-extension/src/agentTools.ts) — `AgentWorkspace`: contained, protected-path-aware reads/search and staged create/edit/delete with no-overwrite and stale-content checks.
+- [agentExecutor.ts](apps/vscode-extension/src/agentExecutor.ts) — `AgentToolHost`: enforces the effective preset and grants, requests approvals, applies changes, runs commands, audits decisions.
+- [approvals.ts](apps/vscode-extension/src/approvals.ts) — one-shot, run-scoped `ApprovalBroker`.
+- [commandRunner.ts](apps/vscode-extension/src/commandRunner.ts) — approved shell commands with timeout, bounded output and process-tree kill (not sandboxed).
+- Agent tests: [agentTools](apps/vscode-extension/src/agentTools.test.ts), [agentExecutor](apps/vscode-extension/src/agentExecutor.test.ts), [approvals](apps/vscode-extension/src/approvals.test.ts), [commandRunner](apps/vscode-extension/src/commandRunner.test.ts).
+- [review/reviewService.ts](apps/vscode-extension/src/review/reviewService.ts) — apply-then-review core: checkpoints originals before the first write, keep/undo per change, file or all, conflict refusal, verified rollback and crash recovery ([tests](apps/vscode-extension/src/review/reviewService.test.ts)).
+- [review/reviewModel.ts](apps/vscode-extension/src/review/reviewModel.ts) — pure helpers: net change kind, hunk building/rebasing, path keys and the bounded `ReviewFile` projection for the webview.
+- [review/reviewController.ts](apps/vscode-extension/src/review/reviewController.ts) — VS Code side of review: inline decorations and CodeLens, side-by-side diff via the `nexa-original` content provider, navigation, status bar, confirmations and orphan recovery prompts.
 - [configurationService.ts](apps/vscode-extension/src/configurationService.ts) — publisher sync, user settings, model discovery and SecretStorage.
-- [sessionStore.ts](apps/vscode-extension/src/sessionStore.ts) — SQLite schema v2, migrations, recovery, transactional run persistence, history search/paging, export data and delete.
+- [sessionStore.ts](apps/vscode-extension/src/sessionStore.ts) — SQLite schema v5 (v4 count-only `change_stats`; v5 attachment refs and host-only attachment context), migrations, recovery, transactional run persistence, history search/paging, export data and delete.
 - [historyExport.ts](apps/vscode-extension/src/historyExport.ts) — Markdown/JSON conversation export and Windows-safe export file names.
 - [workspaceLinks.ts](apps/vscode-extension/src/workspaceLinks.ts) — resolves chat file references to real files inside the project (symlink/junction safe).
-- [workspaceFiles.ts](apps/vscode-extension/src/workspaceFiles.ts) — bounded user-selected file reads and root-only exclusive new-file creation.
+- [workspaceFiles.ts](apps/vscode-extension/src/workspaceFiles.ts) — attachment validation (`statWorkspaceFile`), bounded contained reads and root-only exclusive new-file creation.
+- [attachments.ts](apps/vscode-extension/src/attachments.ts) — host-owned attachment list and limits, untrusted context formatting, and history de-duplication of re-sent files ([tests](apps/vscode-extension/src/attachments.test.ts)).
 - [project.ts](apps/vscode-extension/src/project.ts) — multi-root selection and project/user storage scopes.
 - [logging.ts](apps/vscode-extension/src/logging.ts) — scoped Pino logging service: per-sink routing, allowlisted fields, output channels, contained datetime-prefixed project JSONL, rotation and pruning.
 - [observability.ts](apps/vscode-extension/src/observability.ts) — composes collector, instrumentation, logging and the SQLite sink; serves inspector log queries.
@@ -65,9 +77,11 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 ## Webview UI — `apps/webview`
 
 - [App.tsx](apps/webview/src/App.tsx) — shared chat/history/settings/diagnostics React experience, earlier-message paging, notices and searchable settings.
+- [Attachments.tsx](apps/webview/src/Attachments.tsx) — blue attachment chips with remove, sent-file chips and drag-and-drop URI extraction.
+- [ChangesPanel.tsx](apps/webview/src/ChangesPanel.tsx) — the **Changes** tab: pending agent changes as unified diffs with keep/undo per change, file and all, navigation and view selection.
 - [History.tsx](apps/webview/src/History.tsx) — conversation and prompt history: search, paging, open, reuse, export and delete.
 - [MessageContent.tsx](apps/webview/src/MessageContent.tsx) — message text with clickable workspace file references; detection lives in [fileReferences.ts](apps/webview/src/fileReferences.ts).
-- [TurnParts.tsx](apps/webview/src/TurnParts.tsx) — copy icons, per-section reply rendering (`ReplyContent`) and the always-visible, scrollable reasoning block.
+- [TurnParts.tsx](apps/webview/src/TurnParts.tsx) — copy icons, per-section reply rendering (`ReplyContent`), the always-visible, scrollable reasoning block and Agent tool cards with approval buttons (`ToolActivityList`).
 - [replySections.ts](apps/webview/src/replySections.ts) — splits a reply into heading sections and code blocks for per-section copy.
 - [turnSummary.ts](apps/webview/src/turnSummary.ts) and [its tests](apps/webview/src/turnSummary.test.ts) — the grey per-reply summary line (duration, tokens, lines, code blocks, files referenced).
 - [types.ts](apps/webview/src/types.ts) — webview configuration state types.
@@ -80,4 +94,6 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [Vite configuration](apps/webview/vite.config.ts) — webview build output, runtime protocol boundary and build number/timestamp constants.
 - [build-info.d.ts](apps/webview/src/build-info.d.ts) — types for the injected build constants shown in the status bar.
 - [Playwright config](apps/webview/playwright.config.ts), [chat smoke test](apps/webview/e2e/chat.spec.ts) and [diagnostics inspector test](apps/webview/e2e/diagnostics.spec.ts) and [history/settings test](apps/webview/e2e/history.spec.ts) — browser-level UI coverage with a fake host.
-- [phase4.spec.ts](apps/webview/e2e/phase4.spec.ts) — Ask/Plan selection, shared attachment action, generated-artifact requests, pinned layout, the usage/billing strip, New chat reset and the N empty-state mark, and reasoning visibility, copy icons and the reply summary.
+- [phase4.spec.ts](apps/webview/e2e/phase4.spec.ts) — Ask/Plan selection, attachment picker/chips/remove/drop, generated-artifact requests, pinned layout, the usage/billing strip, New chat reset and the N empty-state mark, and reasoning visibility, copy icons and the reply summary.
+- [agent.spec.ts](apps/webview/e2e/agent.spec.ts) — Agent availability, permission preset, grant revoke, approval/diff requests, tool-card updates and change counts.
+- [review.spec.ts](apps/webview/e2e/review.spec.ts) — Changes tab reveal and badge, diff rows, keep/undo/open/navigate/view messages and conflict display.

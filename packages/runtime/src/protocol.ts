@@ -8,10 +8,17 @@ import {
   type WebviewDiagnosticCode,
 } from "./observability/events.js";
 import { SETTING_LIMITS } from "./settings.js";
+import { REVIEW_MODES, REVIEW_VIEWS } from "./configuration.js";
+import {
+  GRANTABLE_OPERATIONS,
+  PERMISSION_PRESETS,
+  TOOL_OPERATIONS,
+} from "./permissions.js";
 
 export * from "./observability/events.js";
 export * from "./observability/levels.js";
 export * from "./observability/projection.js";
+export * from "./permissions.js";
 export * from "./settings.js";
 
 export const PROTOCOL_VERSION = 1;
@@ -27,8 +34,122 @@ export const MAX_SESSION_TITLE_CHARS = 200;
 export const MAX_INSPECTION_CHARS = 200_000;
 export const MAX_WORKSPACE_FILE_CHARS = 1_000_000;
 
-export const AGENT_MODES = ["ask", "plan"] as const;
+export const AGENT_MODES = ["ask", "plan", "agent"] as const;
 export type AgentMode = (typeof AGENT_MODES)[number];
+
+export const TOOL_ACTIVITY_STATUSES = [
+  "running",
+  "awaiting-approval",
+  "succeeded",
+  "failed",
+  "rejected",
+  "denied",
+] as const;
+export type ToolActivityStatus = (typeof TOOL_ACTIVITY_STATUSES)[number];
+export const MAX_TOOL_TARGET_CHARS = 2_000;
+export const MAX_TOOL_ACTIVITIES = 200;
+
+export const toolActivitySchema = z
+  .object({
+    callId: z.string().min(1).max(128),
+    tool: z.string().regex(/^[a-z][a-z_]{0,63}$/u),
+    operation: z.enum(TOOL_OPERATIONS),
+    /** Relative path or command text shown to the user; never logged. */
+    target: z.string().max(MAX_TOOL_TARGET_CHARS),
+    status: z.enum(TOOL_ACTIVITY_STATUSES),
+    detail: z.string().max(2_000).optional(),
+    approval: z
+      .object({
+        id: uuidSchema,
+        canGrantSession: z.boolean(),
+        hasDiff: z.boolean(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type ToolActivity = z.infer<typeof toolActivitySchema>;
+
+export const REVIEW_DECISIONS = ["keep", "undo"] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+export const REVIEW_FILE_KINDS = ["create", "modify", "delete"] as const;
+export const REVIEW_HUNK_DECISIONS = ["pending", "kept", "undone"] as const;
+export const MAX_REVIEW_FILES = 200;
+export const MAX_REVIEW_HUNKS = 300;
+export const MAX_REVIEW_HUNK_LINES = 400;
+export const MAX_REVIEW_LINE_CHARS = 2_000;
+
+const reviewPathSchema = z.string().min(1).max(1_024);
+const reviewHunkIdSchema = z.string().regex(/^h[0-9]{1,6}$/u);
+const lineNumberSchema = z.number().int().min(1).max(10_000_000);
+
+/** One diff row of a pending change; shown in the UI only, never logged or persisted. */
+export const reviewDiffLineSchema = z
+  .object({
+    kind: z.enum(["context", "added", "removed"]),
+    text: z.string().max(MAX_REVIEW_LINE_CHARS),
+    before: lineNumberSchema.optional(),
+    after: lineNumberSchema.optional(),
+  })
+  .strict();
+export type ReviewDiffLine = z.infer<typeof reviewDiffLineSchema>;
+
+export const reviewHunkSchema = z
+  .object({
+    id: reviewHunkIdSchema,
+    decision: z.enum(REVIEW_HUNK_DECISIONS),
+    /** First changed line in the file as it is now; 1-based. */
+    line: lineNumberSchema,
+    additions: z.number().int().nonnegative(),
+    deletions: z.number().int().nonnegative(),
+    lines: z.array(reviewDiffLineSchema).max(MAX_REVIEW_HUNK_LINES),
+    truncated: z.boolean(),
+  })
+  .strict();
+export type ReviewHunk = z.infer<typeof reviewHunkSchema>;
+
+export const reviewFileSchema = z
+  .object({
+    path: reviewPathSchema,
+    kind: z.enum(REVIEW_FILE_KINDS),
+    additions: z.number().int().nonnegative(),
+    deletions: z.number().int().nonnegative(),
+    hunks: z.array(reviewHunkSchema).max(MAX_REVIEW_HUNKS),
+    /** Why the file can no longer be undone cleanly; the user may restore anyway. */
+    conflict: z.string().max(500).optional(),
+    binary: z.boolean().optional(),
+  })
+  .strict();
+export type ReviewFile = z.infer<typeof reviewFileSchema>;
+
+export const reviewOutcomeSchema = z
+  .object({
+    status: z.enum(["kept", "undone", "conflict", "restored"]),
+    files: z.number().int().nonnegative(),
+    message: z.string().max(500).optional(),
+  })
+  .strict();
+export type ReviewOutcome = z.infer<typeof reviewOutcomeSchema>;
+
+export const reviewStateSchema = z
+  .object({
+    type: z.literal("review.state"),
+    files: z.array(reviewFileSchema).max(MAX_REVIEW_FILES),
+    view: z.enum(REVIEW_VIEWS),
+    mode: z.enum(REVIEW_MODES),
+    /** False when there is no trusted project to review changes in. */
+    available: z.boolean(),
+    /** Path and hunk the editor cursor last moved to, for highlighting. */
+    cursor: z
+      .object({ path: reviewPathSchema, hunkId: reviewHunkIdSchema })
+      .strict()
+      .optional(),
+    outcome: reviewOutcomeSchema.optional(),
+    /** Asks views to switch to the Changes tab (status bar or command). */
+    reveal: z.boolean().optional(),
+  })
+  .strict();
+export type ReviewState = z.infer<typeof reviewStateSchema>;
 
 const diagnosticCodes = Object.keys(WEBVIEW_DIAGNOSTIC_CODES) as [
   WebviewDiagnosticCode,
@@ -42,6 +163,22 @@ export const MAX_MESSAGE_CHARS = 100_000;
 const idSchema = z.string().min(1).max(128);
 const modelSchema = z.string().min(1).max(256);
 
+export const MAX_ATTACHMENT_ITEMS = 60;
+export const MAX_DROPPED_URIS = 100;
+/** Identifier of the implicit attachment that follows the active editor. */
+export const CURRENT_FILE_ATTACHMENT_ID = "current-file";
+
+/** Reference to an attached workspace file; content is read only when sent. */
+export const attachmentRefSchema = z
+  .object({
+    path: z.string().min(1).max(1_024),
+    bytes: z.number().int().nonnegative().max(1e10),
+    /** True when this is the active editor file added implicitly. */
+    current: z.boolean().optional(),
+  })
+  .strict();
+export type AttachmentRef = z.infer<typeof attachmentRefSchema>;
+
 export const conversationMessageSchema = z
   .object({
     id: idSchema,
@@ -53,6 +190,21 @@ export const conversationMessageSchema = z
     durationMs: z.number().int().nonnegative().max(86_400_000).optional(),
     inputTokens: z.number().int().nonnegative().max(1e12).optional(),
     outputTokens: z.number().int().nonnegative().max(1e12).optional(),
+    /** User turns only: files whose content was sent with this prompt. */
+    attachments: z
+      .array(attachmentRefSchema)
+      .max(MAX_ATTACHMENT_ITEMS)
+      .optional(),
+    /** Agent turns only: counts of applied changes, never paths or content. */
+    changes: z
+      .object({
+        files: z.number().int().nonnegative().max(100_000),
+        linesAdded: z.number().int().nonnegative().max(1e9),
+        linesRemoved: z.number().int().nonnegative().max(1e9),
+        commands: z.number().int().nonnegative().max(100_000),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -150,7 +302,14 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
       mode: z.enum(AGENT_MODES),
     })
     .strict(),
-  z.object({ type: z.literal("workspace.file.attach") }).strict(),
+  z.object({ type: z.literal("attachments.pick") }).strict(),
+  z
+    .object({
+      type: z.literal("attachments.add"),
+      uris: z.array(z.string().min(1).max(4_096)).min(1).max(MAX_DROPPED_URIS),
+    })
+    .strict(),
+  z.object({ type: z.literal("attachments.remove"), id: idSchema }).strict(),
   z
     .object({
       type: z.literal("workspace.file.create"),
@@ -273,15 +432,105 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
     .object({ type: z.literal("config.inspect"), requestId: uuidSchema })
     .strict(),
   z.object({ type: z.literal("settings.native.open") }).strict(),
+  z
+    .object({
+      type: z.literal("agent.permission.select"),
+      preset: z.enum(PERMISSION_PRESETS),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("approval.respond"),
+      approvalId: uuidSchema,
+      decision: z.enum(["approve", "approve-session", "reject"]),
+    })
+    .strict(),
+  z
+    .object({ type: z.literal("approval.diff"), approvalId: uuidSchema })
+    .strict(),
+  z.object({ type: z.literal("agent.grants.revoke") }).strict(),
+  z
+    .object({
+      type: z.literal("review.decide"),
+      path: reviewPathSchema,
+      /** Absent decides every pending change in the file. */
+      hunkId: reviewHunkIdSchema.optional(),
+      decision: z.enum(REVIEW_DECISIONS),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review.decideAll"),
+      decision: z.enum(REVIEW_DECISIONS),
+    })
+    .strict(),
+  z
+    .object({ type: z.literal("review.restore"), path: reviewPathSchema })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review.open"),
+      path: reviewPathSchema,
+      hunkId: reviewHunkIdSchema.optional(),
+      view: z.enum(REVIEW_VIEWS).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review.navigate"),
+      direction: z.enum(["next", "previous"]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review.view.select"),
+      view: z.enum(REVIEW_VIEWS),
+    })
+    .strict(),
 ]);
 
 export type WebviewMessage = z.infer<typeof webviewMessageSchema>;
 
 export const runtimeEventSchema = z.discriminatedUnion("type", [
+  reviewStateSchema,
   z
     .object({
       type: z.literal("agent.mode.state"),
       mode: z.enum(AGENT_MODES),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("agent.permission.state"),
+      preset: z.enum(PERMISSION_PRESETS),
+      /** Presets the effective configuration offers, in display order. */
+      presets: z
+        .array(z.enum(PERMISSION_PRESETS))
+        .min(1)
+        .max(PERMISSION_PRESETS.length),
+      grants: z
+        .array(z.enum(GRANTABLE_OPERATIONS))
+        .max(GRANTABLE_OPERATIONS.length),
+      /** False when Agent mode cannot run (no trusted project root). */
+      available: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("attachments.state"),
+      items: z
+        .array(attachmentRefSchema.extend({ id: idSchema }).strict())
+        .max(MAX_ATTACHMENT_ITEMS),
+      maxFiles: z.number().int().positive(),
+      maxTotalBytes: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("chat.tool"),
+      sessionId: idSchema,
+      runId: idSchema,
+      activity: toolActivitySchema,
     })
     .strict(),
   z
@@ -296,7 +545,14 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
       historyPersistent: z.boolean().optional(),
       mode: z.enum(AGENT_MODES).optional(),
       run: z
-        .object({ id: idSchema, text: z.string().max(2_000_000) })
+        .object({
+          id: idSchema,
+          text: z.string().max(2_000_000),
+          tools: z
+            .array(toolActivitySchema)
+            .max(MAX_TOOL_ACTIVITIES)
+            .optional(),
+        })
         .strict()
         .optional(),
     })

@@ -49,6 +49,8 @@ export const OPERATION_FAMILIES = {
   "history.operation": "storage",
   "workspace.navigation": "extension",
   "workspace.file": "extension",
+  "tool.call": "tool",
+  "agent.run": "agent",
 } as const satisfies Record<string, OperationKind>;
 export type OperationFamily = keyof typeof OPERATION_FAMILIES;
 
@@ -59,6 +61,9 @@ const STANDALONE_EVENTS = {
   "operation.skipped": "lifecycle",
   "operation.linked": "dependency",
   "model.selected": "decision",
+  "approval.requested": "approval",
+  "approval.decided": "approval",
+  "permission.decided": "decision",
   "config.reloaded": "system",
   "webview.connected": "system",
   "webview.disconnected": "system",
@@ -132,6 +137,10 @@ export const EVENT_PAYLOAD_KEYS = [
   "configSource",
   "format",
   "hasMore",
+  "toolName",
+  "operation",
+  "decision",
+  "preset",
 ] as const;
 export type EventPayloadKey = (typeof EVENT_PAYLOAD_KEYS)[number];
 
@@ -233,6 +242,9 @@ export const LOG_FIELD_KEYS = [
   "errorCode",
   "reason",
   "messageType",
+  "toolName",
+  "operation",
+  "decision",
 ] as const;
 export type LogFieldKey = (typeof LOG_FIELD_KEYS)[number];
 const LOG_ID_FIELDS = new Set<string>([
@@ -256,7 +268,15 @@ export type LogFields = Partial<
     string
   > &
     Record<"durationMs" | "issueCount" | "count" | "droppedCount", number> &
-    Record<"errorCode" | "reason" | "messageType", string>
+    Record<
+      | "errorCode"
+      | "reason"
+      | "messageType"
+      | "toolName"
+      | "operation"
+      | "decision",
+      string
+    >
 >;
 
 /** Drops every field outside the allowlist or with an unsafe value shape. */

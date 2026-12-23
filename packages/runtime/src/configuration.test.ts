@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   publisherConfigSchema,
   recommendedModelsSchema,
+  resolveAgentSettings,
+  resolveAttachmentSettings,
   resolveEffectiveSettings,
   resolveRecommendedModels,
 } from "./configuration.js";
@@ -187,5 +189,48 @@ describe("resolveRecommendedModels", () => {
         }).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("agent and attachment settings", () => {
+  it("defaults to ask-tools and lets the user narrow but not widen presets", () => {
+    expect(
+      resolveAgentSettings(undefined, undefined).defaultPermissionPreset,
+    ).toBe("ask-tools");
+    const narrowed = resolveAgentSettings(
+      { permissionPresets: ["read-only", "ask-tools"] },
+      {
+        permissionPresets: ["ask-tools", "autonomous"],
+        defaultPermissionPreset: "autonomous",
+      },
+    );
+    expect(narrowed).toMatchObject({
+      defaultPermissionPreset: "ask-tools",
+      permissionPresets: ["ask-tools"],
+    });
+  });
+
+  it("holds changes for inline review by default; the user zone overrides the publisher", () => {
+    expect(resolveAgentSettings(undefined, undefined).review).toEqual({
+      mode: "review",
+      view: "inline",
+      revealOnChange: true,
+    });
+    expect(
+      resolveAgentSettings(
+        { review: { mode: "auto-keep", view: "side-by-side" } },
+        { review: { mode: "review", revealOnChange: false } },
+      ).review,
+    ).toEqual({ mode: "review", view: "side-by-side", revealOnChange: false });
+  });
+
+  it("defaults to 6 files and 10 MB with user overrides", () => {
+    expect(resolveAttachmentSettings(undefined, undefined)).toEqual({
+      maxFiles: 6,
+      maxTotalBytes: 10 * 1024 * 1024,
+    });
+    expect(
+      resolveAttachmentSettings({ maxFiles: 4 }, { maxTotalMegabytes: 2 }),
+    ).toEqual({ maxFiles: 4, maxTotalBytes: 2 * 1024 * 1024 });
   });
 });

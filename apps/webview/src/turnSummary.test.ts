@@ -44,4 +44,16 @@ describe("turn summary", () => {
       }),
     ).toBe("1 line");
   });
+
+  it("appends agent change counts", () => {
+    expect(
+      turnSummary({
+        id: "m",
+        role: "assistant",
+        content: "done",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        changes: { files: 2, linesAdded: 10, linesRemoved: 3, commands: 1 },
+      }),
+    ).toBe("1 line · 2 files changed (+10 −3) · 1 command");
+  });
 });

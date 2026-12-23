@@ -1,12 +1,16 @@
+import type { AIMessageChunk } from "@langchain/core/messages";
 import {
   AIMessage,
   HumanMessage,
   SystemMessage,
+  ToolMessage,
   type BaseMessage,
 } from "@langchain/core/messages";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { tool } from "@langchain/core/tools";
 import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatOpenAI } from "@langchain/openai";
+import type { z } from "zod";
 import type { EffectiveSettings } from "./configuration.js";
 
 export interface PromptMessage {
@@ -25,11 +29,40 @@ export interface ModelChunk {
   readonly usage?: ModelUsage;
 }
 
+export interface ToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly args: unknown;
+}
+
+export interface ToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly schema: z.ZodType;
+}
+
+export interface ToolResultMessage {
+  readonly callId: string;
+  readonly content: string;
+}
+
+/** A multi-step tool-calling exchange; the adapter owns provider message state. */
+export interface ToolCallingConversation {
+  step(options: {
+    readonly signal: AbortSignal;
+  }): AsyncGenerator<ModelChunk, readonly ToolCall[]>;
+  addToolResults(results: readonly ToolResultMessage[]): void;
+}
+
 export interface StreamingChatModel {
   stream(
     messages: readonly PromptMessage[],
     options: { readonly signal: AbortSignal },
   ): AsyncIterable<ModelChunk>;
+  startToolConversation?(
+    messages: readonly PromptMessage[],
+    tools: readonly ToolSpec[],
+  ): ToolCallingConversation;
 }
 
 export type ModelFactory = (
@@ -151,19 +184,68 @@ export function createLangChainModelFactory(): ModelFactory {
           signal: options.signal,
         });
         for await (const chunk of stream) {
-          const text = chunkText(chunk.content);
-          const reasoning = reasoningText(
-            chunk.additional_kwargs["reasoning_content"],
-          );
-          const usage = usageOf(chunk.usage_metadata);
-          const output: ModelChunk = {
-            ...(text.length > 0 ? { text } : {}),
-            ...(reasoning === undefined ? {} : { reasoning }),
-            ...(usage === undefined ? {} : { usage }),
-          };
-          if (Object.keys(output).length > 0) yield output;
+          const output = modelChunkOf(chunk);
+          if (output !== undefined) yield output;
         }
+      },
+      startToolConversation(messages, tools) {
+        if (model.bindTools === undefined) {
+          throw new Error("The selected model adapter does not support tools.");
+        }
+        const bound = model.bindTools(
+          tools.map((spec) =>
+            tool(async () => "", {
+              name: spec.name,
+              description: spec.description,
+              schema: spec.schema as z.ZodObject,
+            }),
+          ),
+        );
+        const history: BaseMessage[] = langChainMessages(messages);
+        return {
+          async *step(options) {
+            const stream = await bound.stream(history, {
+              signal: options.signal,
+            });
+            let full: AIMessageChunk | undefined;
+            for await (const chunk of stream) {
+              full = full === undefined ? chunk : full.concat(chunk);
+              const output = modelChunkOf(chunk);
+              if (output !== undefined) yield output;
+            }
+            if (full === undefined) return [];
+            // The full chunk keeps provider kwargs (for example reasoning_content) for the next request.
+            history.push(full);
+            return (full.tool_calls ?? []).map((call, index) => ({
+              id: call.id ?? `call-${history.length}-${index}`,
+              name: call.name,
+              args: call.args,
+            }));
+          },
+          addToolResults(results) {
+            for (const result of results) {
+              history.push(
+                new ToolMessage({
+                  content: result.content,
+                  tool_call_id: result.callId,
+                }),
+              );
+            }
+          },
+        };
       },
     };
   };
+}
+
+function modelChunkOf(chunk: AIMessageChunk): ModelChunk | undefined {
+  const text = chunkText(chunk.content);
+  const reasoning = reasoningText(chunk.additional_kwargs["reasoning_content"]);
+  const usage = usageOf(chunk.usage_metadata);
+  const output: ModelChunk = {
+    ...(text.length > 0 ? { text } : {}),
+    ...(reasoning === undefined ? {} : { reasoning }),
+    ...(usage === undefined ? {} : { usage }),
+  };
+  return Object.keys(output).length > 0 ? output : undefined;
 }

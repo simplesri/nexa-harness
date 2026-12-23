@@ -14,6 +14,7 @@ import {
   extensionForLanguage,
   extractWorkspaceCodeBlocks,
   readWorkspaceFile,
+  statWorkspaceFile,
 } from "./workspaceFiles.js";
 
 const temporaryDirectories: string[] = [];
@@ -33,6 +34,24 @@ afterEach(async () => {
 });
 
 describe("workspace file tools", () => {
+  it("validates attachments by path and size without reading them", async () => {
+    const root = await temporaryDirectory();
+    const outside = await temporaryDirectory();
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "app.ts"), "12345");
+    await writeFile(join(outside, "x.ts"), "x");
+
+    await expect(
+      statWorkspaceFile(root, join(root, "src", "app.ts")),
+    ).resolves.toEqual({ path: "src/app.ts", bytes: 5 });
+    await expect(statWorkspaceFile(root, join(root, "src"))).rejects.toThrow(
+      /not folders/,
+    );
+    await expect(
+      statWorkspaceFile(root, join(outside, "x.ts")),
+    ).rejects.toThrow(/inside the current project/);
+  });
+
   it("reads only regular files contained in the selected workspace", async () => {
     const root = await temporaryDirectory();
     const outside = await temporaryDirectory();

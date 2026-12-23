@@ -16,9 +16,11 @@ import {
   publisherConfigSchema,
   userSettingsSchema,
   type EffectiveSettings,
+  type PermissionPreset,
   type PublisherConfig,
   type RecommendedModel,
   type RecommendedModels,
+  type ReviewView,
   type UserSettings,
 } from "@nexa-harness/runtime";
 import { type Logger } from "./logging.js";
@@ -181,6 +183,32 @@ export class ConfigurationService {
       ...current.userSettings,
       providerId,
       modelId,
+    });
+    return this.#saveSettings(userSettings);
+  }
+
+  /** Remembers the Agent permission preset as the user's default. */
+  async savePermissionPreset(
+    preset: PermissionPreset,
+  ): Promise<ConfigSnapshot> {
+    const current = this.#requireSnapshot();
+    if (current.settings.agent.defaultPermissionPreset === preset)
+      return current;
+    const userSettings = userSettingsSchema.parse({
+      ...current.userSettings,
+      agent: { ...current.userSettings.agent, defaultPermissionPreset: preset },
+    });
+    return this.#saveSettings(userSettings);
+  }
+
+  /** Remembers how the user prefers to see pending Agent changes in the editor. */
+  async saveReviewView(view: ReviewView): Promise<ConfigSnapshot> {
+    const current = this.#requireSnapshot();
+    if (current.settings.agent.review.view === view) return current;
+    const agent = current.userSettings.agent;
+    const userSettings = userSettingsSchema.parse({
+      ...current.userSettings,
+      agent: { ...agent, review: { ...agent?.review, view } },
     });
     return this.#saveSettings(userSettings);
   }

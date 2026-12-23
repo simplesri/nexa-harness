@@ -64,13 +64,13 @@ test("selects Ask/Plan and exposes only explicit file actions", async ({
     .getByRole("button", { name: "Send" })
     .boundingBox();
   const attachBox = await page
-    .getByRole("button", { name: "Attach workspace file" })
+    .getByRole("button", { name: "Attach files" })
     .boundingBox();
   expect(attachBox!.x).toBeLessThan(sendBox!.x);
   await page.screenshot({ path: "test-results/phase4-layout.png" });
 
   await mode.selectOption("plan");
-  await page.getByRole("button", { name: "Attach workspace file" }).click();
+  await page.getByRole("button", { name: "Attach files" }).click();
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -79,7 +79,66 @@ test("selects Ask/Plan and exposes only explicit file actions", async ({
         ).__nexaMessages?.map((message) => message.type),
       ),
     )
-    .toContain("workspace.file.attach");
+    .toContain("attachments.pick");
+
+  // Attachments are host-owned names (in blue), not inlined prompt text.
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          type: "attachments.state",
+          items: [
+            {
+              id: "current-file",
+              path: "src/open.ts",
+              bytes: 120,
+              current: true,
+            },
+            { id: "a1", path: "docs/notes.md", bytes: 2048 },
+          ],
+          maxFiles: 6,
+          maxTotalBytes: 10485760,
+        },
+      }),
+    ),
+  );
+  const chips = page.getByRole("list", { name: "Attached files" });
+  await expect(chips).toHaveAccessibleName(/1 of 6, up to 10 MB/u);
+  await expect(chips).toContainText("open.ts");
+  await expect(chips).toContainText("current file");
+  await expect(chips).toContainText("notes.md");
+  const chipColor = await chips
+    .locator(".attachment-name")
+    .first()
+    .evaluate((element) => getComputedStyle(element).color);
+  expect(chipColor).not.toBe(
+    await page
+      .getByRole("textbox", { name: "Message" })
+      .evaluate((element) => getComputedStyle(element).color),
+  );
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("");
+  await chips.getByRole("button", { name: "Remove notes.md" }).click();
+
+  await page.locator("form.composer").evaluate((form) => {
+    const data = new DataTransfer();
+    data.setData("text/uri-list", "file:///c%3A/project/src/dropped.ts");
+    form.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  const sentMessages = await page.evaluate(
+    () =>
+      (window as Window & { __nexaMessages?: unknown[] }).__nexaMessages ?? [],
+  );
+  expect(sentMessages).toContainEqual({ type: "attachments.remove", id: "a1" });
+  expect(sentMessages).toContainEqual({
+    type: "attachments.add",
+    uris: ["file:///c%3A/project/src/dropped.ts"],
+  });
 
   await page.getByRole("textbox", { name: "Message" }).fill("Plan a feature");
   await page.getByRole("button", { name: "Send" }).click();

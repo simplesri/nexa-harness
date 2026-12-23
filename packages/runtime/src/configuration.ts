@@ -1,5 +1,57 @@
 import { z } from "zod";
 import { SETTING_LIMITS } from "./settings.js";
+import {
+  DEFAULT_PERMISSION_PRESET,
+  PERMISSION_PRESETS,
+  type PermissionPreset,
+} from "./permissions.js";
+
+/** Code-owned bounds; configuration may tune attachments only inside them. */
+export const ATTACHMENT_LIMITS = {
+  maxFiles: { min: 1, max: 50, default: 6 },
+  maxTotalMegabytes: { min: 1, max: 50, default: 10 },
+} as const;
+
+/** How applied Agent file changes are committed: held for review, or kept immediately. */
+export const REVIEW_MODES = ["review", "auto-keep"] as const;
+export type ReviewMode = (typeof REVIEW_MODES)[number];
+/** Editor presentation for pending changes; the Changes tab is always available. */
+export const REVIEW_VIEWS = ["inline", "side-by-side"] as const;
+export type ReviewView = (typeof REVIEW_VIEWS)[number];
+
+const reviewConfigSchema = z
+  .object({
+    mode: z.enum(REVIEW_MODES).optional(),
+    view: z.enum(REVIEW_VIEWS).optional(),
+    /** Opens the first change in the editor when the agent stages a file. */
+    revealOnChange: z.boolean().optional(),
+  })
+  .strict();
+
+const agentConfigSchema = z
+  .object({
+    defaultPermissionPreset: z.enum(PERMISSION_PRESETS).optional(),
+    /** Presets offered in the UI; a user list can only narrow the publisher list. */
+    permissionPresets: z.array(z.enum(PERMISSION_PRESETS)).min(1).optional(),
+    review: reviewConfigSchema.optional(),
+  })
+  .strict();
+
+const attachmentsConfigSchema = z
+  .object({
+    maxFiles: z
+      .number()
+      .int()
+      .min(ATTACHMENT_LIMITS.maxFiles.min)
+      .max(ATTACHMENT_LIMITS.maxFiles.max)
+      .optional(),
+    maxTotalMegabytes: z
+      .number()
+      .min(ATTACHMENT_LIMITS.maxTotalMegabytes.min)
+      .max(ATTACHMENT_LIMITS.maxTotalMegabytes.max)
+      .optional(),
+  })
+  .strict();
 
 const temperatureSchema = z
   .number()
@@ -96,6 +148,8 @@ export const publisherConfigSchema = z
     defaultTemperature: temperatureSchema,
     maxOutputTokens: maxOutputTokensSchema,
     providers: z.array(providerSchema).min(1).max(50),
+    agent: agentConfigSchema.optional(),
+    attachments: attachmentsConfigSchema.optional(),
   })
   .strict()
   .superRefine((config, context) => {
@@ -127,6 +181,8 @@ export const userSettingsSchema = z
     temperature: temperatureSchema.optional(),
     maxOutputTokens: maxOutputTokensSchema.optional(),
     endpointOverrides: z.record(z.string(), safeEndpoint).default({}),
+    agent: agentConfigSchema.optional(),
+    attachments: attachmentsConfigSchema.optional(),
   })
   .strict();
 
@@ -228,11 +284,80 @@ export function providerDefaultBaseUrl(provider: ProviderConfig): string {
   return provider.defaultBaseUrl ?? ADAPTER_BASE_URLS[provider.adapter];
 }
 
+export interface EffectiveReviewSettings {
+  readonly mode: ReviewMode;
+  readonly view: ReviewView;
+  readonly revealOnChange: boolean;
+}
+
+export interface EffectiveAgentSettings {
+  readonly defaultPermissionPreset: PermissionPreset;
+  readonly permissionPresets: readonly PermissionPreset[];
+  readonly review: EffectiveReviewSettings;
+}
+
+export interface EffectiveAttachmentSettings {
+  readonly maxFiles: number;
+  readonly maxTotalBytes: number;
+}
+
 export interface EffectiveSettings {
   readonly provider: ProviderConfig & { readonly baseUrl: string };
   readonly modelId: string;
   readonly temperature: number;
   readonly maxOutputTokens: number;
+  readonly agent: EffectiveAgentSettings;
+  readonly attachments: EffectiveAttachmentSettings;
+}
+
+/**
+ * Resolves Agent permission options. The user zone may narrow the offered
+ * presets and choose a default among them, but cannot add presets.
+ */
+export function resolveAgentSettings(
+  publisher: PublisherConfig["agent"],
+  user: UserSettings["agent"],
+): EffectiveAgentSettings {
+  const offered = publisher?.permissionPresets ?? PERMISSION_PRESETS;
+  const narrowed =
+    user?.permissionPresets === undefined
+      ? offered
+      : offered.filter((preset) => user.permissionPresets?.includes(preset));
+  const permissionPresets = PERMISSION_PRESETS.filter((preset) =>
+    (narrowed.length > 0 ? narrowed : offered).includes(preset),
+  );
+  const candidates = [
+    user?.defaultPermissionPreset,
+    publisher?.defaultPermissionPreset,
+    DEFAULT_PERMISSION_PRESET,
+  ];
+  const defaultPermissionPreset =
+    candidates.find(
+      (preset): preset is PermissionPreset =>
+        preset !== undefined && permissionPresets.includes(preset),
+    ) ??
+    permissionPresets[0] ??
+    "read-only";
+  const review: EffectiveReviewSettings = {
+    mode: user?.review?.mode ?? publisher?.review?.mode ?? "review",
+    view: user?.review?.view ?? publisher?.review?.view ?? "inline",
+    revealOnChange:
+      user?.review?.revealOnChange ?? publisher?.review?.revealOnChange ?? true,
+  };
+  return { defaultPermissionPreset, permissionPresets, review };
+}
+
+export function resolveAttachmentSettings(
+  publisher: PublisherConfig["attachments"],
+  user: UserSettings["attachments"],
+): EffectiveAttachmentSettings {
+  const maxFiles =
+    user?.maxFiles ?? publisher?.maxFiles ?? ATTACHMENT_LIMITS.maxFiles.default;
+  const megabytes =
+    user?.maxTotalMegabytes ??
+    publisher?.maxTotalMegabytes ??
+    ATTACHMENT_LIMITS.maxTotalMegabytes.default;
+  return { maxFiles, maxTotalBytes: Math.floor(megabytes * 1024 * 1024) };
 }
 
 export function resolveEffectiveSettings(
@@ -278,5 +403,10 @@ export function resolveEffectiveSettings(
     modelId,
     temperature: userSettings.temperature ?? publisher.defaultTemperature,
     maxOutputTokens: userSettings.maxOutputTokens ?? publisher.maxOutputTokens,
+    agent: resolveAgentSettings(publisher.agent, userSettings.agent),
+    attachments: resolveAttachmentSettings(
+      publisher.attachments,
+      userSettings.attachments,
+    ),
   });
 }

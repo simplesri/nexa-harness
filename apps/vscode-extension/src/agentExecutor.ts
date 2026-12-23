@@ -1,0 +1,448 @@
+import {
+  decidePermission,
+  isGrantableOperation,
+  MAX_TOOL_TARGET_CHARS,
+  stricterPreset,
+  type AgentToolExecutor,
+  type AgentToolOutcome,
+  type GrantableOperation,
+  type Instrumentation,
+  type PermissionDecision,
+  type PermissionPreset,
+  type ToolActivity,
+  type ToolActivityStatus,
+  type ValidatedToolCall,
+} from "@nexa-harness/runtime";
+import type { ApprovalBroker } from "./approvals.js";
+import { type ApprovalOutcome } from "./approvals.js";
+import {
+  AgentToolError,
+  type AgentWorkspace,
+  type StagedChange,
+} from "./agentTools.js";
+import type { CommandResult } from "./commandRunner.js";
+import type { Logger } from "./logging.js";
+import type { StoredRunEvent } from "./sessionStore.js";
+
+export interface PendingApprovalContext {
+  readonly change?: StagedChange;
+  readonly command?: string;
+}
+
+export interface AgentPermissionState {
+  /** Current user preset; the stricter of this and the turn snapshot applies. */
+  readonly preset: () => PermissionPreset;
+  readonly grants: Set<GrantableOperation>;
+  readonly onGrantsChanged: () => void;
+}
+
+export interface AgentExecutorPorts {
+  readonly runId: string;
+  readonly workspace: AgentWorkspace;
+  /** Writes an approved change; the host routes it through change review. Defaults to a direct write. */
+  readonly applyChange?: (change: StagedChange) => Promise<void>;
+  readonly turnPreset: PermissionPreset;
+  readonly permissions: AgentPermissionState;
+  readonly approvals: ApprovalBroker<PendingApprovalContext>;
+  readonly publish: (activity: ToolActivity) => void;
+  readonly audit: (
+    event: Extract<StoredRunEvent, { readonly type: "tool.decision" }>,
+  ) => void;
+  readonly diagnostics: (relativePath: string | undefined) => Promise<string>;
+  readonly runCommand: (
+    command: string,
+    signal: AbortSignal,
+  ) => Promise<CommandResult>;
+  readonly logger: Logger;
+  readonly instrumentation: Instrumentation;
+}
+
+export interface AgentChangeSummary {
+  readonly files: ReadonlySet<string>;
+  readonly addedLines: number;
+  readonly removedLines: number;
+  readonly commands: number;
+}
+
+/** Enforces permissions at the tool boundary and reports every call to the UI and audit trail. */
+export class AgentToolHost implements AgentToolExecutor {
+  readonly #ports: AgentExecutorPorts;
+  readonly #files = new Set<string>();
+  #addedLines = 0;
+  #removedLines = 0;
+  #commands = 0;
+
+  constructor(ports: AgentExecutorPorts) {
+    this.#ports = ports;
+  }
+
+  get summary(): AgentChangeSummary {
+    return {
+      files: this.#files,
+      addedLines: this.#addedLines,
+      removedLines: this.#removedLines,
+      commands: this.#commands,
+    };
+  }
+
+  async execute(
+    call: ValidatedToolCall,
+    signal: AbortSignal,
+  ): Promise<AgentToolOutcome> {
+    const target = targetOf(call);
+    const confirmRequested = call.args["confirm"] === true;
+    const decision = decidePermission(
+      this.#effectivePreset(),
+      call.operation,
+      this.#ports.permissions.grants,
+      confirmRequested,
+    );
+    const operation = this.#ports.instrumentation.start({
+      family: "tool.call",
+      source: "extension.tools",
+      name: call.name,
+      runId: this.#ports.runId,
+      payload: { toolName: call.name, operation: call.operation, decision },
+    });
+    const activity = (
+      status: ToolActivityStatus,
+      extra: Partial<Pick<ToolActivity, "detail" | "approval">> = {},
+    ): void =>
+      this.#ports.publish({
+        callId: call.id,
+        tool: call.name,
+        operation: call.operation,
+        target,
+        status,
+        ...extra,
+      });
+    const finish = (
+      status: ToolActivityStatus,
+      auditDecision: string,
+      outcome: AgentToolOutcome,
+      detail?: string,
+    ): AgentToolOutcome => {
+      activity(status, detail === undefined ? {} : { detail });
+      this.#audit(call, auditDecision, status);
+      if (status === "succeeded") operation.complete();
+      else if (status === "failed") operation.fail(`tool.${call.name}.failed`);
+      else operation.cancel({ reason: status });
+      this.#ports.logger.log(
+        status === "failed" ? "warn" : "info",
+        `agent.tool.${status}`,
+        {
+          runId: this.#ports.runId,
+          toolName: call.name,
+          operation: call.operation,
+          decision: auditDecision,
+        },
+      );
+      return outcome;
+    };
+
+    if (decision === "deny") {
+      return finish(
+        "denied",
+        "deny",
+        {
+          status: "denied",
+          content: `The "${this.#effectivePreset()}" permission preset does not allow ${call.operation} operations.`,
+        },
+        "Blocked by the current permission preset.",
+      );
+    }
+
+    try {
+      if (call.operation === "read") {
+        const approved = await this.#approve(
+          call,
+          decision,
+          {},
+          activity,
+          !confirmRequested,
+          signal,
+        );
+        if (!isApproved(approved))
+          return finish(
+            "rejected",
+            approved,
+            { status: "rejected", content: "" },
+            approved === "expired" ? "Approval expired." : "Rejected.",
+          );
+        activity("running");
+        const result = await this.#read(call, signal);
+        return finish(
+          "succeeded",
+          approved,
+          { status: "succeeded", content: result.content },
+          result.detail,
+        );
+      }
+
+      if (call.operation === "terminal") {
+        const command = String(call.args["command"]);
+        const approved = await this.#approve(
+          call,
+          decision,
+          { command },
+          activity,
+          !confirmRequested,
+          signal,
+        );
+        if (!isApproved(approved))
+          return finish(
+            "rejected",
+            approved,
+            { status: "rejected", content: "" },
+            approved === "expired" ? "Approval expired." : "Rejected.",
+          );
+        activity("running");
+        this.#commands += 1;
+        const result = await this.#ports.runCommand(command, signal);
+        const summary = commandSummary(result);
+        const content = `${summary}\n${result.output}${result.truncated ? "\n[output truncated]" : ""}`;
+        return finish(
+          result.exitCode === 0 ? "succeeded" : "failed",
+          approved,
+          {
+            status: result.exitCode === 0 ? "succeeded" : "failed",
+            content,
+          },
+          summary,
+        );
+      }
+
+      const change = await this.#stage(call);
+      const approved = await this.#approve(
+        call,
+        decision,
+        { change },
+        activity,
+        !confirmRequested && isGrantableOperation(call.operation),
+        signal,
+      );
+      if (!isApproved(approved))
+        return finish(
+          "rejected",
+          approved,
+          { status: "rejected", content: "" },
+          approved === "expired" ? "Approval expired." : "Rejected.",
+        );
+      activity("running");
+      await (this.#ports.applyChange
+        ? this.#ports.applyChange(change)
+        : this.#ports.workspace.apply(change));
+      this.#files.add(change.target.relative);
+      this.#addedLines += change.addedLines;
+      this.#removedLines += change.removedLines;
+      const detail = changeDetail(change);
+      return finish(
+        "succeeded",
+        approved,
+        {
+          status: "succeeded",
+          content: `${verb(change)} ${change.target.relative} (${detail}).`,
+        },
+        detail,
+      );
+    } catch (error) {
+      if (signal.aborted) {
+        operation.cancel();
+        throw error;
+      }
+      const message =
+        error instanceof AgentToolError
+          ? error.message
+          : "The tool failed unexpectedly.";
+      return finish(
+        "failed",
+        decision,
+        { status: "failed", content: message },
+        message,
+      );
+    }
+  }
+
+  #effectivePreset(): PermissionPreset {
+    return stricterPreset(
+      this.#ports.permissions.preset(),
+      this.#ports.turnPreset,
+    );
+  }
+
+  async #approve(
+    call: ValidatedToolCall,
+    decision: PermissionDecision,
+    context: PendingApprovalContext,
+    activity: (
+      status: ToolActivityStatus,
+      extra?: Partial<Pick<ToolActivity, "detail" | "approval">>,
+    ) => void,
+    canGrantSession: boolean,
+    signal: AbortSignal,
+  ): Promise<ApprovalOutcome | "allow"> {
+    if (decision === "allow") return "allow";
+    if (signal.aborted) return "expired";
+    const request = this.#ports.approvals.request(this.#ports.runId, context);
+    this.#ports.instrumentation.emit(
+      "approval.requested",
+      { toolName: call.name, operation: call.operation },
+      { source: "extension.approvals" },
+    );
+    activity("awaiting-approval", {
+      ...(context.change === undefined
+        ? {}
+        : { detail: changeDetail(context.change) }),
+      approval: {
+        id: request.id,
+        canGrantSession,
+        hasDiff: context.change !== undefined,
+      },
+    });
+    const onAbort = () => this.#ports.approvals.expireRun(this.#ports.runId);
+    signal.addEventListener("abort", onAbort, { once: true });
+    let outcome: ApprovalOutcome;
+    try {
+      outcome = await request.outcome;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+    this.#ports.instrumentation.emit(
+      "approval.decided",
+      { toolName: call.name, operation: call.operation, decision: outcome },
+      { source: "extension.approvals" },
+    );
+    if (outcome === "approve-session" && isGrantableOperation(call.operation)) {
+      this.#ports.permissions.grants.add(call.operation);
+      this.#ports.permissions.onGrantsChanged();
+    }
+    return outcome;
+  }
+
+  async #read(
+    call: ValidatedToolCall,
+    signal: AbortSignal,
+  ): Promise<{ readonly content: string; readonly detail: string }> {
+    const args = call.args;
+    const workspace = this.#ports.workspace;
+    switch (call.name) {
+      case "read_file": {
+        const result = await workspace.readFile(
+          String(args["path"]),
+          optionalNumber(args["startLine"]),
+          optionalNumber(args["endLine"]),
+        );
+        return {
+          content: result.content,
+          detail: `${result.content.split(/\r?\n/u).length} lines`,
+        };
+      }
+      case "list_directory": {
+        const result = await workspace.listDirectory(
+          optionalString(args["path"]) ?? ".",
+        );
+        return {
+          content: result.content,
+          detail: `${result.content.split("\n").length} entries`,
+        };
+      }
+      case "search_text": {
+        const result = await workspace.searchText(
+          String(args["query"]),
+          optionalString(args["path"]),
+          signal,
+        );
+        const count =
+          result.content === "No matches."
+            ? 0
+            : result.content.split("\n").length;
+        return { content: result.content, detail: `${count} matches` };
+      }
+      case "get_diagnostics": {
+        const path = optionalString(args["path"]);
+        if (path !== undefined)
+          await workspace.resolve(path, { forWrite: false });
+        const content = await this.#ports.diagnostics(path);
+        return { content, detail: "diagnostics read" };
+      }
+      default:
+        throw new AgentToolError("Unsupported read tool.", "unsupported");
+    }
+  }
+
+  async #stage(call: ValidatedToolCall): Promise<StagedChange> {
+    const args = call.args;
+    const workspace = this.#ports.workspace;
+    switch (call.name) {
+      case "create_file":
+        return workspace.stageCreate(
+          String(args["path"]),
+          String(args["content"]),
+        );
+      case "edit_file":
+        return workspace.stageEdit(
+          String(args["path"]),
+          String(args["oldText"]),
+          String(args["newText"]),
+        );
+      case "delete_file":
+        return workspace.stageDelete(String(args["path"]));
+      default:
+        throw new AgentToolError("Unsupported change tool.", "unsupported");
+    }
+  }
+
+  #audit(call: ValidatedToolCall, decision: string, status: string): void {
+    this.#ports.audit({
+      type: "tool.decision",
+      runId: this.#ports.runId,
+      callId: call.id.slice(0, 128),
+      toolName: call.name,
+      operation: call.operation,
+      decision,
+      status,
+    });
+  }
+}
+
+function isApproved(outcome: ApprovalOutcome | "allow"): boolean {
+  return (
+    outcome === "approve" ||
+    outcome === "approve-session" ||
+    outcome === "allow"
+  );
+}
+
+function targetOf(call: ValidatedToolCall): string {
+  const value =
+    call.name === "run_command"
+      ? call.args["command"]
+      : (call.args["path"] ?? ".");
+  return String(value).slice(0, MAX_TOOL_TARGET_CHARS);
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function verb(change: StagedChange): string {
+  return change.kind === "create"
+    ? "Created"
+    : change.kind === "delete"
+      ? "Deleted"
+      : "Edited";
+}
+
+function changeDetail(change: StagedChange): string {
+  return `+${change.addedLines} −${change.removedLines} lines`;
+}
+
+function commandSummary(result: CommandResult): string {
+  if (result.cancelled) return "Command cancelled.";
+  if (result.timedOut) return "Command timed out and was stopped.";
+  return `Exit code ${result.exitCode ?? "unknown"} after ${Math.round(result.durationMs / 100) / 10}s.`;
+}

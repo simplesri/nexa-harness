@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   PROTOCOL_VERSION,
   AGENT_MODES,
@@ -10,14 +10,38 @@ import {
   type ConversationMessage,
   type AgentMode,
   type NumericSettingKey,
+  type PermissionPreset,
+  type GrantableOperation,
   type RuntimeEvent,
   type SessionUsage,
+  type ToolActivity,
+  type ReviewState,
+  PERMISSION_PRESETS,
+  PERMISSION_PRESET_DESCRIPTIONS,
+  PERMISSION_PRESET_LABELS,
 } from "@nexa-harness/runtime/protocol";
+import {
+  AttachmentChips,
+  SentAttachments,
+  droppedUris,
+  type AttachmentsState,
+} from "./Attachments.js";
 import { send, subscribe } from "./bridge.js";
+import {
+  ChangesPanel,
+  ReviewPathsContext,
+  pendingCount,
+  reviewPaths,
+} from "./ChangesPanel.js";
 import { Diagnostics } from "./Diagnostics.js";
 import { History } from "./History.js";
 import { MessageContent } from "./MessageContent.js";
-import { CopyButton, ReasoningBlock, ReplyContent } from "./TurnParts.js";
+import {
+  CopyButton,
+  ReasoningBlock,
+  ReplyContent,
+  ToolActivityList,
+} from "./TurnParts.js";
 import { turnSummary } from "./turnSummary.js";
 import { UsageStrip } from "./UsageStrip.js";
 import type {
@@ -34,34 +58,72 @@ interface ActiveRun {
 }
 
 /**
- * Provider reasoning kept in webview memory only, keyed by run and linked to
- * the reply it produced. Bounded so long sessions cannot grow it unboundedly.
+ * Provider reasoning and agent tool activity kept in webview memory only,
+ * keyed by run and linked to the reply it produced. Bounded so long sessions
+ * cannot grow it unboundedly.
  */
 interface TransientReasoning {
   readonly byRun: Readonly<Record<string, string>>;
   readonly runOfMessage: Readonly<Record<string, string>>;
+  readonly toolsByRun: Readonly<Record<string, readonly ToolActivity[]>>;
 }
+
+const EMPTY_TRANSIENT: TransientReasoning = {
+  byRun: {},
+  runOfMessage: {},
+  toolsByRun: {},
+};
 
 const MAX_REASONING_RUNS = 50;
 const MAX_REASONING_CHARS = 400_000;
+
+function pruneRuns<T>(
+  record: Readonly<Record<string, T>>,
+  runId: string,
+  value: T,
+): Record<string, T> {
+  const next = { ...record };
+  delete next[runId];
+  next[runId] = value;
+  const runs = Object.keys(next);
+  for (const stale of runs.slice(
+    0,
+    Math.max(0, runs.length - MAX_REASONING_RUNS),
+  ))
+    delete next[stale];
+  return next;
+}
 
 function appendReasoning(
   current: TransientReasoning,
   runId: string,
   text: string,
 ): TransientReasoning {
-  const byRun = { ...current.byRun };
-  delete byRun[runId];
-  byRun[runId] = ((current.byRun[runId] ?? "") + text).slice(
-    -MAX_REASONING_CHARS,
-  );
-  const runs = Object.keys(byRun);
-  for (const stale of runs.slice(
-    0,
-    Math.max(0, runs.length - MAX_REASONING_RUNS),
-  ))
-    delete byRun[stale];
-  return { ...current, byRun };
+  return {
+    ...current,
+    byRun: pruneRuns(
+      current.byRun,
+      runId,
+      ((current.byRun[runId] ?? "") + text).slice(-MAX_REASONING_CHARS),
+    ),
+  };
+}
+
+function upsertTools(
+  current: TransientReasoning,
+  runId: string,
+  activities: readonly ToolActivity[],
+): TransientReasoning {
+  const merged = [...(current.toolsByRun[runId] ?? [])];
+  for (const activity of activities) {
+    const index = merged.findIndex((item) => item.callId === activity.callId);
+    if (index === -1) merged.push(activity);
+    else merged[index] = activity;
+  }
+  return {
+    ...current,
+    toolsByRun: pruneRuns(current.toolsByRun, runId, merged),
+  };
 }
 
 function linkReasoning(
@@ -69,24 +131,42 @@ function linkReasoning(
   runId: string,
   messageId: string,
 ): TransientReasoning {
-  if (current.byRun[runId] === undefined) return current;
+  if (
+    current.byRun[runId] === undefined &&
+    current.toolsByRun[runId] === undefined
+  )
+    return current;
   return {
     ...current,
     runOfMessage: { ...current.runOfMessage, [messageId]: runId },
   };
 }
 
+interface PermissionState {
+  readonly preset: PermissionPreset;
+  readonly presets: readonly PermissionPreset[];
+  readonly grants: readonly GrantableOperation[];
+  readonly available: boolean;
+}
+
+const MODE_LABELS: Readonly<Record<AgentMode, string>> = {
+  ask: "Ask",
+  plan: "Plan",
+  agent: "Agent",
+};
+
 interface AppProps {
   readonly initialScreen: string;
 }
 
-type Screen = "chat" | "history" | "settings" | "diagnostics";
+type Screen = "chat" | "history" | "settings" | "diagnostics" | "changes";
 
 const SCREENS: readonly Screen[] = [
   "chat",
   "history",
   "settings",
   "diagnostics",
+  "changes",
 ];
 
 const SETTING_SECTIONS = {
@@ -102,12 +182,23 @@ export function App({ initialScreen }: AppProps) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<readonly ConversationMessage[]>([]);
   const [run, setRun] = useState<ActiveRun>();
-  const [reasoning, setReasoning] = useState<TransientReasoning>({
-    byRun: {},
-    runOfMessage: {},
-  });
+  const [reasoning, setReasoning] =
+    useState<TransientReasoning>(EMPTY_TRANSIENT);
   const [mode, setMode] = useState<AgentMode>("ask");
+  const [permission, setPermission] = useState<PermissionState>({
+    preset: "ask-tools",
+    presets: PERMISSION_PRESETS,
+    grants: [],
+    available: false,
+  });
+  const [attachments, setAttachments] = useState<AttachmentsState>({
+    items: [],
+    maxFiles: 6,
+    maxTotalBytes: 10 * 1024 * 1024,
+  });
+  const [dragActive, setDragActive] = useState(false);
   const [usage, setUsage] = useState<SessionUsage>();
+  const [review, setReview] = useState<ReviewState>();
   const [config, setConfig] = useState<ConfigurationState>({
     ready: false,
     providers: [],
@@ -195,7 +286,13 @@ export function App({ initialScreen }: AppProps) {
         setMaxOutputTokens,
         setEndpointOverride,
         setMode,
+        setPermission,
+        setAttachments,
         setUsage,
+        setReview: (state) => {
+          setReview(state);
+          if (state.reveal === true) setScreen("changes");
+        },
       });
     });
     send({ type: "ready", protocolVersion: PROTOCOL_VERSION });
@@ -204,6 +301,8 @@ export function App({ initialScreen }: AppProps) {
 
   const liveReasoning =
     run === undefined ? "" : (reasoning.byRun[run.id] ?? "");
+  const reviewPending = pendingCount(review);
+  const pathsInReview = useMemo(() => reviewPaths(review), [review]);
 
   useEffect(() => {
     if (skipScrollRef.current) {
@@ -233,6 +332,17 @@ export function App({ initialScreen }: AppProps) {
     const text = draftRef.current.trim();
     if (text.length === 0 || !config.ready || run !== undefined) return;
     send({ type: "chat.send", text, mode });
+  }
+
+  function dropFiles(data: DataTransfer) {
+    const dropped = droppedUris(data);
+    if (dropped.uris.length > 0) {
+      send({ type: "attachments.add", uris: [...dropped.uris] });
+    } else if (dropped.hadFiles) {
+      setNotice(
+        "Drag files from the VS Code Explorer or editor tabs while holding Shift, or use the paperclip to choose files.",
+      );
+    }
   }
 
   const numericValues: Record<NumericSettingKey, string> = {
@@ -297,7 +407,7 @@ export function App({ initialScreen }: AppProps) {
     setScreen("chat");
     setError("");
     setNotice("");
-    setReasoning({ byRun: {}, runOfMessage: {} });
+    setReasoning(EMPTY_TRANSIENT);
     send({ type: "session.new" });
   }
 
@@ -317,503 +427,618 @@ export function App({ initialScreen }: AppProps) {
   }
 
   return (
-    <main className="app-shell">
-      <header className="toolbar">
-        <div className="toolbar-row">
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              N
-            </span>
-            <strong>Nexa Harness</strong>
-          </div>
-          <button className="quiet-button" onClick={startNewChat}>
-            New chat
-          </button>
-        </div>
-        <nav aria-label="Main navigation">
-          <button
-            className={screen === "chat" ? "nav-button active" : "nav-button"}
-            onClick={() => setScreen("chat")}
-          >
-            Chat
-          </button>
-          <button
-            className={
-              screen === "history" ? "nav-button active" : "nav-button"
-            }
-            onClick={() => setScreen("history")}
-          >
-            History
-          </button>
-          <button
-            className={
-              screen === "settings" ? "nav-button active" : "nav-button"
-            }
-            onClick={() => setScreen("settings")}
-          >
-            Settings
-          </button>
-          <button
-            className={
-              screen === "diagnostics" ? "nav-button active" : "nav-button"
-            }
-            onClick={() => setScreen("diagnostics")}
-          >
-            Diagnostics
-          </button>
-        </nav>
-      </header>
-
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
-
-      {notice && (
-        <div className="notice-banner" role="status">
-          <span>{notice}</span>
-          <button
-            className="text-button"
-            aria-label="Dismiss notice"
-            onClick={() => setNotice("")}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {screen === "settings" ? (
-        <section className="settings-panel" aria-labelledby="settings-title">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">Preferences</p>
-              <h1 id="settings-title">Model and chat settings</h1>
-              <p>
-                Publisher defaults and your choices are resolved together.
-                Changes apply to the next turn.
-              </p>
+    <ReviewPathsContext.Provider value={pathsInReview}>
+      <main className="app-shell">
+        <header className="toolbar">
+          <div className="toolbar-row">
+            <div className="brand">
+              <span className="brand-mark" aria-hidden="true">
+                N
+              </span>
+              <strong>Nexa Harness</strong>
             </div>
-          </div>
-          <div className="settings-tools">
-            <label className="history-search">
-              <span className="sr-only">Search settings</span>
-              <input
-                type="search"
-                aria-label="Search settings"
-                placeholder="Search settings…"
-                value={settingsQuery}
-                onChange={(event) =>
-                  setSettingsQuery(event.currentTarget.value)
-                }
-              />
-            </label>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => send({ type: "settings.native.open" })}
-            >
-              Open VS Code settings
+            <button className="quiet-button" onClick={startNewChat}>
+              New chat
             </button>
           </div>
-          <form className="settings-form" onSubmit={saveSettings}>
-            {showModelSection && (
-              <>
-                <label>
-                  Provider
-                  <select
-                    aria-label="Provider"
-                    value={config.providerId ?? ""}
-                    disabled={!config.ready}
-                    onChange={(event) => {
-                      const provider = config.providers.find(
-                        (item) => item.id === event.currentTarget.value,
-                      );
-                      if (provider !== undefined) {
-                        send({
-                          type: "config.select",
-                          providerId: provider.id,
-                          modelId: provider.defaultModel,
-                        });
-                      }
-                    }}
-                  >
-                    {config.providers.map((provider) => (
-                      <option key={provider.id} value={provider.id}>
-                        {provider.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Model
-                  <select
-                    aria-label="Model"
-                    value={config.modelId ?? ""}
-                    disabled={!config.ready || selectedModels.length === 0}
-                    onChange={(event) => {
-                      if (config.providerId !== undefined) {
-                        send({
-                          type: "config.select",
-                          providerId: config.providerId,
-                          modelId: event.currentTarget.value,
-                        });
-                      }
-                    }}
-                  >
-                    {selectedModels.map((model) => (
-                      <option key={model.id} value={model.id}>
-                        {model.displayName === model.id
-                          ? model.id
-                          : `${model.displayName} (${model.id})`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="inline-actions">
-                  {selectedProvider?.supportsModelDiscovery && (
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      disabled={!config.ready}
-                      onClick={() =>
-                        send({
-                          type: "models.refresh",
-                          providerId: selectedProvider.id,
-                        })
-                      }
-                    >
-                      Refresh models
-                    </button>
-                  )}
-                  {selectedProvider?.requiresApiKey && (
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() =>
-                        send({
-                          type: "provider.key.request",
-                          providerId: selectedProvider.id,
-                        })
-                      }
-                    >
-                      {selectedProvider.hasApiKey
-                        ? "Replace API key"
-                        : "Set API key"}
-                    </button>
-                  )}
-                  {selectedProvider?.requiresApiKey && (
-                    <span className="field-hint">
-                      {selectedProvider.hasApiKey
-                        ? "API key saved securely"
-                        : "API key not set"}
-                    </span>
-                  )}
-                </div>
-              </>
+          <nav aria-label="Main navigation">
+            <button
+              className={screen === "chat" ? "nav-button active" : "nav-button"}
+              onClick={() => setScreen("chat")}
+            >
+              Chat
+            </button>
+            <button
+              className={
+                screen === "history" ? "nav-button active" : "nav-button"
+              }
+              onClick={() => setScreen("history")}
+            >
+              History
+            </button>
+            <button
+              className={
+                screen === "settings" ? "nav-button active" : "nav-button"
+              }
+              onClick={() => setScreen("settings")}
+            >
+              Settings
+            </button>
+            <button
+              className={
+                screen === "diagnostics" ? "nav-button active" : "nav-button"
+              }
+              onClick={() => setScreen("diagnostics")}
+            >
+              Diagnostics
+            </button>
+            {(reviewPending > 0 || screen === "changes") && (
+              <button
+                className={
+                  screen === "changes" ? "nav-button active" : "nav-button"
+                }
+                aria-label={`Changes, ${reviewPending} awaiting review`}
+                onClick={() => setScreen("changes")}
+              >
+                Changes
+                {reviewPending > 0 && (
+                  <span className="nav-badge" aria-hidden="true">
+                    {reviewPending}
+                  </span>
+                )}
+              </button>
             )}
-            {visibleNumeric.length > 0 && (
-              <div className="settings-grid">
-                {visibleNumeric.map((descriptor) => (
-                  <label key={descriptor.key}>
-                    {descriptor.label}
-                    <input
-                      aria-label={descriptor.label}
-                      inputMode={descriptor.integer ? "numeric" : "decimal"}
-                      type="number"
-                      min={descriptor.min}
-                      max={descriptor.max}
-                      step={descriptor.step}
-                      value={numericValues[descriptor.key]}
-                      onChange={(event) =>
-                        numericSetters[descriptor.key](
-                          event.currentTarget.value,
-                        )
-                      }
-                    />
-                    <span className="field-hint">
-                      {descriptor.description} Range{" "}
-                      {descriptor.min.toLocaleString("en-US")}–
-                      {descriptor.max.toLocaleString("en-US")}.
-                    </span>
-                  </label>
-                ))}
+          </nav>
+        </header>
+
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div className="notice-banner" role="status">
+            <span>{notice}</span>
+            <button
+              className="text-button"
+              aria-label="Dismiss notice"
+              onClick={() => setNotice("")}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {screen === "settings" ? (
+          <section className="settings-panel" aria-labelledby="settings-title">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">Preferences</p>
+                <h1 id="settings-title">Model and chat settings</h1>
+                <p>
+                  Publisher defaults and your choices are resolved together.
+                  Changes apply to the next turn.
+                </p>
               </div>
-            )}
-            {noSettingsMatch && (
-              <p className="field-hint">No settings match your search.</p>
-            )}
-            {showEndpoint && (
-              <label>
-                OpenAI-compatible API endpoint
+            </div>
+            <div className="settings-tools">
+              <label className="history-search">
+                <span className="sr-only">Search settings</span>
                 <input
-                  aria-label="OpenAI-compatible API endpoint"
-                  type="url"
-                  placeholder="Leave blank to use the publisher default"
-                  value={endpointOverride}
+                  type="search"
+                  aria-label="Search settings"
+                  placeholder="Search settings…"
+                  value={settingsQuery}
                   onChange={(event) =>
-                    setEndpointOverride(event.currentTarget.value)
+                    setSettingsQuery(event.currentTarget.value)
                   }
                 />
-                <span className="field-hint">
-                  Use HTTPS, or HTTP on localhost. API keys are sent to this
-                  endpoint.
-                </span>
               </label>
-            )}
-            <div className="form-footer">
               <button
-                className="primary-button"
-                type="submit"
-                disabled={!config.ready}
+                type="button"
+                className="secondary-button"
+                onClick={() => send({ type: "settings.native.open" })}
               >
-                Save settings
+                Open VS Code settings
               </button>
-              <span className="field-hint">
-                Available options come from the installed provider
-                configuration.
-              </span>
             </div>
-          </form>
-          <details
-            className="inspection"
-            onToggle={(event) => {
-              if (event.currentTarget.open && inspection === undefined)
-                inspectConfiguration();
-            }}
-          >
-            <summary>Effective configuration (read-only)</summary>
-            <p className="field-hint">
-              The values the runtime will use, including publisher defaults and
-              your overrides. API keys are never shown.
-            </p>
-            <button
-              type="button"
-              className="text-button"
-              onClick={inspectConfiguration}
-            >
-              Refresh
-            </button>
-            <pre aria-label="Effective configuration">{inspection}</pre>
-          </details>
-        </section>
-      ) : screen === "diagnostics" ? (
-        <Diagnostics />
-      ) : screen === "history" ? (
-        <History onOpenChat={() => setScreen("chat")} />
-      ) : (
-        <>
-          <section
-            className="timeline"
-            aria-label="Conversation"
-            ref={timelineRef}
-          >
-            {messages.length === 0 && run === undefined ? (
-              <div className="empty-state">
-                <div className="empty-icon brand-mark" aria-hidden="true">
-                  N
+            <form className="settings-form" onSubmit={saveSettings}>
+              {showModelSection && (
+                <>
+                  <label>
+                    Provider
+                    <select
+                      aria-label="Provider"
+                      value={config.providerId ?? ""}
+                      disabled={!config.ready}
+                      onChange={(event) => {
+                        const provider = config.providers.find(
+                          (item) => item.id === event.currentTarget.value,
+                        );
+                        if (provider !== undefined) {
+                          send({
+                            type: "config.select",
+                            providerId: provider.id,
+                            modelId: provider.defaultModel,
+                          });
+                        }
+                      }}
+                    >
+                      {config.providers.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Model
+                    <select
+                      aria-label="Model"
+                      value={config.modelId ?? ""}
+                      disabled={!config.ready || selectedModels.length === 0}
+                      onChange={(event) => {
+                        if (config.providerId !== undefined) {
+                          send({
+                            type: "config.select",
+                            providerId: config.providerId,
+                            modelId: event.currentTarget.value,
+                          });
+                        }
+                      }}
+                    >
+                      {selectedModels.map((model) => (
+                        <option key={model.id} value={model.id}>
+                          {model.displayName === model.id
+                            ? model.id
+                            : `${model.displayName} (${model.id})`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="inline-actions">
+                    {selectedProvider?.supportsModelDiscovery && (
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={!config.ready}
+                        onClick={() =>
+                          send({
+                            type: "models.refresh",
+                            providerId: selectedProvider.id,
+                          })
+                        }
+                      >
+                        Refresh models
+                      </button>
+                    )}
+                    {selectedProvider?.requiresApiKey && (
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() =>
+                          send({
+                            type: "provider.key.request",
+                            providerId: selectedProvider.id,
+                          })
+                        }
+                      >
+                        {selectedProvider.hasApiKey
+                          ? "Replace API key"
+                          : "Set API key"}
+                      </button>
+                    )}
+                    {selectedProvider?.requiresApiKey && (
+                      <span className="field-hint">
+                        {selectedProvider.hasApiKey
+                          ? "API key saved securely"
+                          : "API key not set"}
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+              {visibleNumeric.length > 0 && (
+                <div className="settings-grid">
+                  {visibleNumeric.map((descriptor) => (
+                    <label key={descriptor.key}>
+                      {descriptor.label}
+                      <input
+                        aria-label={descriptor.label}
+                        inputMode={descriptor.integer ? "numeric" : "decimal"}
+                        type="number"
+                        min={descriptor.min}
+                        max={descriptor.max}
+                        step={descriptor.step}
+                        value={numericValues[descriptor.key]}
+                        onChange={(event) =>
+                          numericSetters[descriptor.key](
+                            event.currentTarget.value,
+                          )
+                        }
+                      />
+                      <span className="field-hint">
+                        {descriptor.description} Range{" "}
+                        {descriptor.min.toLocaleString("en-US")}–
+                        {descriptor.max.toLocaleString("en-US")}.
+                      </span>
+                    </label>
+                  ))}
                 </div>
-                <h1>What are you working on?</h1>
-                <p>
-                  Ask a question or plan a change. Workspace files are only
-                  attached when you select them; generated files require your
-                  separate confirmation.
-                </p>
-                {!config.ready && (
-                  <p className="field-hint">
-                    Chat becomes available after publisher configuration is
-                    ready.
-                  </p>
-                )}
+              )}
+              {noSettingsMatch && (
+                <p className="field-hint">No settings match your search.</p>
+              )}
+              {showEndpoint && (
+                <label>
+                  OpenAI-compatible API endpoint
+                  <input
+                    aria-label="OpenAI-compatible API endpoint"
+                    type="url"
+                    placeholder="Leave blank to use the publisher default"
+                    value={endpointOverride}
+                    onChange={(event) =>
+                      setEndpointOverride(event.currentTarget.value)
+                    }
+                  />
+                  <span className="field-hint">
+                    Use HTTPS, or HTTP on localhost. API keys are sent to this
+                    endpoint.
+                  </span>
+                </label>
+              )}
+              <div className="form-footer">
+                <button
+                  className="primary-button"
+                  type="submit"
+                  disabled={!config.ready}
+                >
+                  Save settings
+                </button>
+                <span className="field-hint">
+                  Available options come from the installed provider
+                  configuration.
+                </span>
               </div>
-            ) : (
-              <div className="message-list">
-                {!historyPersistent && (
-                  <p className="field-hint" role="note">
-                    History storage is unavailable; this conversation will not
-                    be saved.
+            </form>
+            <details
+              className="inspection"
+              onToggle={(event) => {
+                if (event.currentTarget.open && inspection === undefined)
+                  inspectConfiguration();
+              }}
+            >
+              <summary>Effective configuration (read-only)</summary>
+              <p className="field-hint">
+                The values the runtime will use, including publisher defaults
+                and your overrides. API keys are never shown.
+              </p>
+              <button
+                type="button"
+                className="text-button"
+                onClick={inspectConfiguration}
+              >
+                Refresh
+              </button>
+              <pre aria-label="Effective configuration">{inspection}</pre>
+            </details>
+          </section>
+        ) : screen === "diagnostics" ? (
+          <Diagnostics />
+        ) : screen === "changes" ? (
+          <ChangesPanel state={review} />
+        ) : screen === "history" ? (
+          <History onOpenChat={() => setScreen("chat")} />
+        ) : (
+          <>
+            <section
+              className="timeline"
+              aria-label="Conversation"
+              ref={timelineRef}
+            >
+              {messages.length === 0 && run === undefined ? (
+                <div className="empty-state">
+                  <div className="empty-icon brand-mark" aria-hidden="true">
+                    N
+                  </div>
+                  <h1>What are you working on?</h1>
+                  <p>
+                    Ask a question or plan a change. The file open in your
+                    editor is included by default; attach more with the
+                    paperclip, by dragging them here with Shift held, or with
+                    “Attach to Nexa” in the Explorer.
                   </p>
-                )}
-                {hasEarlier && (
-                  <button
-                    className="secondary-button load-earlier"
-                    disabled={loadingEarlier}
-                    onClick={loadEarlier}
+                  {!config.ready && (
+                    <p className="field-hint">
+                      Chat becomes available after publisher configuration is
+                      ready.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="message-list">
+                  {!historyPersistent && (
+                    <p className="field-hint" role="note">
+                      History storage is unavailable; this conversation will not
+                      be saved.
+                    </p>
+                  )}
+                  {hasEarlier && (
+                    <button
+                      className="secondary-button load-earlier"
+                      disabled={loadingEarlier}
+                      onClick={loadEarlier}
+                    >
+                      {loadingEarlier ? "Loading…" : "Load earlier messages"}
+                    </button>
+                  )}
+                  {messages.map((message) => {
+                    const runId = reasoning.runOfMessage[message.id];
+                    return (
+                      <Message
+                        key={message.id}
+                        message={message}
+                        reasoning={
+                          runId === undefined
+                            ? undefined
+                            : reasoning.byRun[runId]
+                        }
+                        tools={
+                          runId === undefined
+                            ? undefined
+                            : reasoning.toolsByRun[runId]
+                        }
+                      />
+                    );
+                  })}
+                  {run && (
+                    <article
+                      className="message assistant-message"
+                      aria-label="Assistant response"
+                    >
+                      <div className="section-header">
+                        <span className="message-role">Nexa</span>
+                        <CopyButton text={run.text} label="Copy reply" />
+                      </div>
+                      {liveReasoning && (
+                        <ReasoningBlock text={liveReasoning} streaming />
+                      )}
+                      <ToolActivityList
+                        activities={reasoning.toolsByRun[run.id] ?? []}
+                      />
+                      {run.text ? (
+                        <ReplyContent text={run.text} />
+                      ) : (
+                        <div className="message-content">
+                          <span className="typing-indicator">Thinking…</span>
+                        </div>
+                      )}
+                      {(run.inputTokens !== undefined ||
+                        run.outputTokens !== undefined) && (
+                        <div className="usage-label">
+                          {run.inputTokens ?? "?"} input ·{" "}
+                          {run.outputTokens ?? "?"} output tokens
+                        </div>
+                      )}
+                    </article>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <form
+              className={dragActive ? "composer drop-active" : "composer"}
+              onSubmit={submit}
+              onDragOver={(event) => {
+                if (!config.ready || run !== undefined) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                setDragActive(true);
+              }}
+              onDragLeave={(event) => {
+                if (
+                  !event.currentTarget.contains(
+                    event.relatedTarget as Node | null,
+                  )
+                )
+                  setDragActive(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragActive(false);
+                if (!config.ready || run !== undefined) return;
+                dropFiles(event.dataTransfer);
+              }}
+            >
+              <AttachmentChips
+                state={attachments}
+                disabled={run !== undefined}
+                onRemove={(id) => send({ type: "attachments.remove", id })}
+              />
+              <label className="sr-only" htmlFor="chat-draft">
+                Message
+              </label>
+              <textarea
+                id="chat-draft"
+                placeholder={
+                  config.ready
+                    ? "Message Nexa Harness… (Enter to send, Shift+Enter for a new line)"
+                    : "Waiting for publisher configuration…"
+                }
+                value={draft}
+                disabled={!config.ready}
+                maxLength={MAX_MESSAGE_CHARS}
+                rows={3}
+                onChange={(event) => updateDraft(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+              <div className="composer-footer">
+                <div className="composer-tools">
+                  <select
+                    aria-label="Agent mode"
+                    value={mode}
+                    disabled={run !== undefined}
+                    onChange={(event) => {
+                      const selected = AGENT_MODES.find(
+                        (item) => item === event.currentTarget.value,
+                      );
+                      if (selected === undefined) return;
+                      setMode(selected);
+                      send({ type: "agent.mode.select", mode: selected });
+                    }}
                   >
-                    {loadingEarlier ? "Loading…" : "Load earlier messages"}
+                    {AGENT_MODES.map((item) => (
+                      <option
+                        key={item}
+                        value={item}
+                        disabled={item === "agent" && !permission.available}
+                      >
+                        {MODE_LABELS[item]}
+                      </option>
+                    ))}
+                  </select>
+                  {mode === "agent" && (
+                    <select
+                      aria-label="Agent permissions"
+                      title={PERMISSION_PRESET_DESCRIPTIONS[permission.preset]}
+                      className={
+                        permission.preset === "autonomous" ||
+                        permission.preset === "session-unrestricted"
+                          ? "permission-select unrestricted"
+                          : "permission-select"
+                      }
+                      value={permission.preset}
+                      disabled={run !== undefined}
+                      onChange={(event) => {
+                        const preset = permission.presets.find(
+                          (item) => item === event.currentTarget.value,
+                        );
+                        if (preset !== undefined)
+                          send({ type: "agent.permission.select", preset });
+                      }}
+                    >
+                      {permission.presets.map((item) => (
+                        <option
+                          key={item}
+                          value={item}
+                          title={PERMISSION_PRESET_DESCRIPTIONS[item]}
+                        >
+                          {PERMISSION_PRESET_LABELS[item]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {mode === "agent" && permission.grants.length > 0 && (
+                    <button
+                      className="text-button"
+                      type="button"
+                      title={`Allowed for this chat: ${permission.grants.join(", ")}`}
+                      onClick={() => send({ type: "agent.grants.revoke" })}
+                    >
+                      Revoke chat grants
+                    </button>
+                  )}
+                  <button
+                    className="icon-button"
+                    type="button"
+                    aria-label="Attach files"
+                    title={`Attach files (up to ${attachments.maxFiles})`}
+                    disabled={!config.ready || run !== undefined}
+                    onClick={() => send({ type: "attachments.pick" })}
+                  >
+                    <PaperclipIcon />
+                  </button>
+                </div>
+                {run ? (
+                  <button
+                    className="stop-button"
+                    type="button"
+                    onClick={() => send({ type: "chat.cancel" })}
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    className="send-button"
+                    type="submit"
+                    title="Send (Enter) · Shift+Enter for a new line"
+                    disabled={!config.ready || draft.trim().length === 0}
+                  >
+                    Send
                   </button>
                 )}
-                {messages.map((message) => {
-                  const runId = reasoning.runOfMessage[message.id];
-                  return (
-                    <Message
-                      key={message.id}
-                      message={message}
-                      reasoning={
-                        runId === undefined ? undefined : reasoning.byRun[runId]
-                      }
-                    />
-                  );
-                })}
-                {run && (
-                  <article
-                    className="message assistant-message"
-                    aria-label="Assistant response"
-                  >
-                    <div className="section-header">
-                      <span className="message-role">Nexa</span>
-                      <CopyButton text={run.text} label="Copy reply" />
-                    </div>
-                    {liveReasoning && (
-                      <ReasoningBlock text={liveReasoning} streaming />
-                    )}
-                    {run.text ? (
-                      <ReplyContent text={run.text} />
-                    ) : (
-                      <div className="message-content">
-                        <span className="typing-indicator">Thinking…</span>
-                      </div>
-                    )}
-                    {(run.inputTokens !== undefined ||
-                      run.outputTokens !== undefined) && (
-                      <div className="usage-label">
-                        {run.inputTokens ?? "?"} input ·{" "}
-                        {run.outputTokens ?? "?"} output tokens
-                      </div>
-                    )}
-                  </article>
+              </div>
+              {mode === "agent" &&
+                (permission.preset === "autonomous" ||
+                  permission.preset === "session-unrestricted") && (
+                  <p className="permission-warning" role="note">
+                    {PERMISSION_PRESET_DESCRIPTIONS[permission.preset]} Commands
+                    are not sandboxed.
+                  </p>
                 )}
-              </div>
-            )}
-          </section>
-
-          <form className="composer" onSubmit={submit}>
-            <label className="sr-only" htmlFor="chat-draft">
-              Message
-            </label>
-            <textarea
-              id="chat-draft"
-              placeholder={
-                config.ready
-                  ? "Message Nexa Harness… (Enter to send, Shift+Enter for a new line)"
-                  : "Waiting for publisher configuration…"
-              }
-              value={draft}
-              disabled={!config.ready}
-              maxLength={MAX_MESSAGE_CHARS}
-              rows={3}
-              onChange={(event) => updateDraft(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-            />
-            <div className="composer-footer">
-              <div className="composer-tools">
-                <select
-                  aria-label="Agent mode"
-                  value={mode}
-                  disabled={run !== undefined}
-                  onChange={(event) => {
-                    const selected = AGENT_MODES.find(
-                      (item) => item === event.currentTarget.value,
-                    );
-                    if (selected === undefined) return;
-                    setMode(selected);
-                    send({ type: "agent.mode.select", mode: selected });
-                  }}
-                >
-                  {AGENT_MODES.map((item) => (
-                    <option key={item} value={item}>
-                      {item === "ask" ? "Ask" : "Plan"}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label="Attach workspace file"
-                  title="Attach workspace file"
-                  disabled={!config.ready || run !== undefined}
-                  onClick={() => send({ type: "workspace.file.attach" })}
-                >
-                  <PaperclipIcon />
-                </button>
-              </div>
-              {run ? (
-                <button
-                  className="stop-button"
-                  type="button"
-                  onClick={() => send({ type: "chat.cancel" })}
-                >
-                  Stop
-                </button>
-              ) : (
-                <button
-                  className="send-button"
-                  type="submit"
-                  title="Send (Enter) · Shift+Enter for a new line"
-                  disabled={!config.ready || draft.trim().length === 0}
-                >
-                  Send
-                </button>
-              )}
-            </div>
-          </form>
-        </>
-      )}
-
-      <footer className="status-bar" role="status" aria-live="polite">
-        <span
-          className={config.ready ? "status-dot ready" : "status-dot"}
-          aria-hidden="true"
-        />
-        <span className="status-text">
-          {config.ready ? "Ready" : configStatus}
-        </span>
-        {!config.ready && (
-          <button
-            className="text-button"
-            onClick={() => send({ type: "config.retry" })}
-          >
-            Retry
-          </button>
+            </form>
+          </>
         )}
-        <span className="build-info" title="Webview build">
-          Build {NEXA_BUILD_NUMBER} · {BUILD_TIME_LABEL}
-        </span>
-      </footer>
-      {screen === "chat" && (
-        <section className="model-strip" aria-label="Current model">
-          <span className="eyebrow">MODEL</span>
-          <strong>{selectedProvider?.name ?? "Provider unavailable"}</strong>
-          <span className="model-name">
-            {config.modelId ?? "Waiting for configuration"}
-          </span>
-          <button className="text-button" onClick={() => setScreen("settings")}>
-            Change
-          </button>
-          <UsageStrip
-            providerId={config.providerId}
-            usage={usage}
-            {...(run === undefined
-              ? {}
-              : {
-                  live: {
-                    ...(run.inputTokens === undefined
-                      ? {}
-                      : { inputTokens: run.inputTokens }),
-                    ...(run.outputTokens === undefined
-                      ? {}
-                      : { outputTokens: run.outputTokens }),
-                  },
-                })}
+
+        <footer className="status-bar" role="status" aria-live="polite">
+          <span
+            className={config.ready ? "status-dot ready" : "status-dot"}
+            aria-hidden="true"
           />
-        </section>
-      )}
-    </main>
+          <span className="status-text">
+            {config.ready ? "Ready" : configStatus}
+          </span>
+          {!config.ready && (
+            <button
+              className="text-button"
+              onClick={() => send({ type: "config.retry" })}
+            >
+              Retry
+            </button>
+          )}
+          <span className="build-info" title="Webview build">
+            Build {NEXA_BUILD_NUMBER} · {BUILD_TIME_LABEL}
+          </span>
+        </footer>
+        {screen === "chat" && (
+          <section className="model-strip" aria-label="Current model">
+            <span className="eyebrow">MODEL</span>
+            <strong>{selectedProvider?.name ?? "Provider unavailable"}</strong>
+            <span className="model-name">
+              {config.modelId ?? "Waiting for configuration"}
+            </span>
+            <button
+              className="text-button"
+              onClick={() => setScreen("settings")}
+            >
+              Change
+            </button>
+            <UsageStrip
+              providerId={config.providerId}
+              usage={usage}
+              {...(run === undefined
+                ? {}
+                : {
+                    live: {
+                      ...(run.inputTokens === undefined
+                        ? {}
+                        : { inputTokens: run.inputTokens }),
+                      ...(run.outputTokens === undefined
+                        ? {}
+                        : { outputTokens: run.outputTokens }),
+                    },
+                  })}
+            />
+          </section>
+        )}
+      </main>
+    </ReviewPathsContext.Provider>
   );
 }
 
@@ -857,9 +1082,11 @@ function modelOptions(
 function Message({
   message,
   reasoning,
+  tools,
 }: {
   readonly message: ConversationMessage;
   readonly reasoning?: string | undefined;
+  readonly tools?: readonly ToolActivity[] | undefined;
 }) {
   const codeBlocks = [
     ...message.content.matchAll(
@@ -880,10 +1107,14 @@ function Message({
       {assistant && reasoning && (
         <ReasoningBlock text={reasoning} streaming={false} />
       )}
+      {assistant && tools && <ToolActivityList activities={tools} />}
       {assistant ? (
         <ReplyContent text={message.content} />
       ) : (
-        <MessageContent text={message.content} />
+        <>
+          <MessageContent text={message.content} />
+          <SentAttachments attachments={message.attachments} />
+        </>
       )}
       {assistant && codeBlocks.length > 0 && (
         <div className="inline-actions">
@@ -942,7 +1173,10 @@ interface EventSetters {
   readonly setMaxOutputTokens: (value: string) => void;
   readonly setEndpointOverride: (value: string) => void;
   readonly setMode: (value: AgentMode) => void;
+  readonly setPermission: (value: PermissionState) => void;
+  readonly setAttachments: (value: AttachmentsState) => void;
   readonly setUsage: (value: SessionUsage | undefined) => void;
+  readonly setReview: (value: ReviewState) => void;
 }
 
 function handleEvent(event: RuntimeEvent, setters: EventSetters): void {
@@ -956,9 +1190,39 @@ function handleEvent(event: RuntimeEvent, setters: EventSetters): void {
       setters.setRun(
         event.run ? { id: event.run.id, text: event.run.text } : undefined,
       );
+      if (event.run?.tools !== undefined) {
+        const { id, tools } = event.run;
+        setters.setReasoning((previous) => upsertTools(previous, id, tools));
+      }
       break;
     case "agent.mode.state":
       setters.setMode(event.mode);
+      break;
+    case "review.state":
+      setters.setReview(event);
+      break;
+    case "agent.permission.state":
+      setters.setPermission({
+        preset: event.preset,
+        presets: event.presets,
+        grants: event.grants,
+        available: event.available,
+      });
+      break;
+    case "attachments.state":
+      setters.setAttachments({
+        items: event.items,
+        maxFiles: event.maxFiles,
+        maxTotalBytes: event.maxTotalBytes,
+      });
+      break;
+    case "chat.tool":
+      setters.setReasoning((previous) =>
+        upsertTools(previous, event.runId, [event.activity]),
+      );
+      setters.setRun((previous) =>
+        previous?.id === event.runId ? previous : { id: event.runId, text: "" },
+      );
       break;
     case "state.draft":
       setters.setDraft(event.value);

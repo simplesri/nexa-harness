@@ -91,9 +91,37 @@ export function extensionForLanguage(language: string): string {
   return extensions[language] ?? "txt";
 }
 
+/**
+ * Validates a file for attachment without reading its content. Returns its
+ * project-relative path (forward slashes) and size.
+ */
+export async function statWorkspaceFile(
+  projectRoot: string | undefined,
+  absolutePath: string,
+): Promise<{ readonly path: string; readonly bytes: number }> {
+  if (projectRoot === undefined) throw new Error("Open a workspace first.");
+  const root = await realpath(projectRoot);
+  let target: string;
+  try {
+    target = await realpath(absolutePath);
+  } catch (error) {
+    throw filesystemError(error, "read");
+  }
+  if (!isContained(root, target) || target === root)
+    throw new Error("Only files inside the current project can be attached.");
+  const info = await stat(target);
+  if (!info.isFile())
+    throw new Error("Only files can be attached, not folders.");
+  return {
+    path: relative(root, target).split(sep).join("/"),
+    bytes: info.size,
+  };
+}
+
 export async function readWorkspaceFile(
   projectRoot: string | undefined,
   reference: string,
+  maxBytes = MAX_WORKSPACE_READ_BYTES,
 ): Promise<{ readonly path: string; readonly content: string }> {
   if (projectRoot === undefined) throw new Error("Open a workspace first.");
   const root = await realpath(projectRoot);
@@ -118,13 +146,14 @@ export async function readWorkspaceFile(
   try {
     const info = await file.stat();
     if (!info.isFile()) throw new Error("Only regular files can be attached.");
-    if (info.size > MAX_WORKSPACE_READ_BYTES)
-      throw new Error("Workspace files must be 128 KiB or smaller to attach.");
+    const limitMessage = `${basename(target)} is larger than the ${formatBytes(maxBytes)} attachment limit.`;
+    if (info.size > maxBytes) throw new Error(limitMessage);
     const bytes = await file.readFile();
-    if (bytes.byteLength > MAX_WORKSPACE_READ_BYTES)
-      throw new Error("Workspace files must be 128 KiB or smaller to attach.");
+    if (bytes.byteLength > maxBytes) throw new Error(limitMessage);
     if (bytes.includes(0))
-      throw new Error("Binary files cannot be attached to a chat.");
+      throw new Error(
+        `${basename(target)} is a binary file; only text files can be attached.`,
+      );
     const [verifiedRoot, verifiedTarget] = await Promise.all([
       realpath(projectRoot),
       realpath(target),
@@ -141,7 +170,7 @@ export async function readWorkspaceFile(
     try {
       content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch (error) {
-      throw new Error("Only valid UTF-8 text files can be attached.", {
+      throw new Error(`${basename(target)} is not valid UTF-8 text.`, {
         cause: error,
       });
     }
@@ -266,4 +295,10 @@ function filesystemError(error: unknown, operation: "read" | "create"): Error {
       ? "The selected workspace file could not be read."
       : "The new workspace file could not be created.",
   );
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
+  return `${Math.round(bytes / 104857.6) / 10} MB`;
 }

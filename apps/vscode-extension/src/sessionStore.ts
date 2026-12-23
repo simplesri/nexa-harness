@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import {
+  conversationMessageSchema,
   MAX_PROMPT_PREVIEW_CHARS,
   MAX_SESSION_TITLE_CHARS,
   type ConversationMessage,
@@ -13,7 +14,7 @@ import {
   type SessionUsage,
 } from "@nexa-harness/runtime";
 
-export const HISTORY_SCHEMA_VERSION = 3;
+export const HISTORY_SCHEMA_VERSION = 5;
 
 export type StoredRunEvent =
   | {
@@ -44,6 +45,16 @@ export type StoredRunEvent =
       readonly durationMs?: number;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+    }
+  | {
+      /** Agent tool audit record: metadata only, never paths, commands or content. */
+      readonly type: "tool.decision";
+      readonly runId: string;
+      readonly callId: string;
+      readonly toolName: string;
+      readonly operation: string;
+      readonly decision: string;
+      readonly status: string;
     };
 
 export interface StoredEvent {
@@ -287,7 +298,7 @@ export class SessionStore {
       .prepare(
         `
       SELECT id, role, content, created_at, model_id,
-        input_tokens, output_tokens, duration_ms
+        input_tokens, output_tokens, duration_ms, change_stats, attachments
       FROM messages
       WHERE session_id = ? AND ordinal < ?
       ORDER BY ordinal DESC
@@ -324,7 +335,7 @@ export class SessionStore {
       .prepare(
         `
       SELECT id, role, content, created_at, model_id,
-        input_tokens, output_tokens, duration_ms
+        input_tokens, output_tokens, duration_ms, change_stats, attachments
       FROM messages
       WHERE id = ? AND session_id = ?
     `,
@@ -357,7 +368,7 @@ export class SessionStore {
       .prepare(
         `
       SELECT id, role, content, created_at, model_id,
-        input_tokens, output_tokens, duration_ms
+        input_tokens, output_tokens, duration_ms, change_stats, attachments
       FROM messages
       WHERE session_id = ?
       ORDER BY ordinal ASC
@@ -365,6 +376,22 @@ export class SessionStore {
       )
       .all(sessionId);
     return rows.map(messageFromRow);
+  }
+
+  /** Attachment content captured when each user prompt was sent, by message id. */
+  listAttachmentContexts(sessionId: string): ReadonlyMap<string, string> {
+    const rows = this.#database
+      .prepare(
+        "SELECT id, attachment_context FROM messages WHERE session_id = ? AND attachment_context IS NOT NULL",
+      )
+      .all(sessionId);
+    const contexts = new Map<string, string>();
+    for (const row of rows) {
+      const value = row["attachment_context"];
+      if (typeof value === "string")
+        contexts.set(stringColumn(row, "id"), value);
+    }
+    return contexts;
   }
 
   appendMessage(
@@ -379,9 +406,10 @@ export class SessionStore {
     sessionId: string,
     message: ConversationMessage,
     event: Extract<StoredRunEvent, { readonly type: "run.started" }>,
+    attachmentContext?: string,
   ): void {
     this.#transaction(() => {
-      this.#insertMessage(sessionId, message);
+      this.#insertMessage(sessionId, message, undefined, attachmentContext);
       this.#insertRunEvent(sessionId, event, new Date().toISOString());
     });
   }
@@ -457,6 +485,7 @@ export class SessionStore {
         }
         continue;
       }
+      if (event.type === "tool.decision") continue;
       const reportedInput = typeof input === "number" ? input : undefined;
       const reportedOutput = typeof output === "number" ? output : undefined;
       if (reportedInput === undefined && reportedOutput === undefined) {
@@ -527,6 +556,9 @@ export class SessionStore {
         input_tokens INTEGER,
         output_tokens INTEGER,
         duration_ms INTEGER,
+        change_stats TEXT,
+        attachments TEXT,
+        attachment_context TEXT,
         UNIQUE (session_id, ordinal)
       );
       CREATE TABLE IF NOT EXISTS run_events (
@@ -547,6 +579,18 @@ export class SessionStore {
         this.#database.exec(
           "ALTER TABLE messages ADD COLUMN duration_ms INTEGER",
         );
+      }
+      // Version 4 added count-only Agent change statistics.
+      if (!this.#hasColumn("messages", "change_stats")) {
+        this.#database.exec(
+          "ALTER TABLE messages ADD COLUMN change_stats TEXT",
+        );
+      }
+      // Version 5 added attachment references and the content sent with them.
+      for (const column of ["attachments", "attachment_context"]) {
+        if (!this.#hasColumn("messages", column)) {
+          this.#database.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT`);
+        }
       }
       this.#database.exec(`PRAGMA user_version = ${HISTORY_SCHEMA_VERSION}`);
     });
@@ -581,14 +625,15 @@ export class SessionStore {
     sessionId: string,
     message: ConversationMessage,
     usage?: { readonly inputTokens?: number; readonly outputTokens?: number },
+    attachmentContext?: string,
   ): void {
     const nextOrdinal = this.#nextOrdinal(sessionId);
     this.#database
       .prepare(
         `
       INSERT INTO messages
-        (id, session_id, ordinal, role, content, created_at, model_id, input_tokens, output_tokens, duration_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, session_id, ordinal, role, content, created_at, model_id, input_tokens, output_tokens, duration_ms, change_stats, attachments, attachment_context)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -602,6 +647,13 @@ export class SessionStore {
         usage?.inputTokens ?? message.inputTokens ?? null,
         usage?.outputTokens ?? message.outputTokens ?? null,
         message.durationMs ?? null,
+        message.changes === undefined ? null : JSON.stringify(message.changes),
+        message.attachments === undefined || message.attachments.length === 0
+          ? null
+          : JSON.stringify(message.attachments),
+        attachmentContext === undefined || attachmentContext.length === 0
+          ? null
+          : attachmentContext,
       );
     this.#database
       .prepare("UPDATE sessions SET updated_at = ? WHERE id = ?")
@@ -713,10 +765,20 @@ function eventMetadata(
   event: StoredRunEvent,
 ): Readonly<Record<string, string | number>> {
   const duration =
-    event.type === "run.started" || event.durationMs === undefined
+    event.type === "run.started" ||
+    event.type === "tool.decision" ||
+    event.durationMs === undefined
       ? {}
       : { durationMs: event.durationMs };
   switch (event.type) {
+    case "tool.decision":
+      return {
+        callId: event.callId,
+        toolName: event.toolName,
+        operation: event.operation,
+        decision: event.decision,
+        status: event.status,
+      };
     case "run.started":
       return {
         providerId: event.providerId,
@@ -761,6 +823,8 @@ function messageFromRow(
         turn[key] = value;
     }
   }
+  const changes = role === "assistant" ? changeStatsColumn(row) : undefined;
+  const attachments = role === "user" ? attachmentsColumn(row) : undefined;
   return {
     id: stringColumn(row, "id"),
     role,
@@ -768,7 +832,39 @@ function messageFromRow(
     createdAt: stringColumn(row, "created_at"),
     ...(modelId === undefined ? {} : { modelId }),
     ...turn,
+    ...(changes === undefined ? {} : { changes }),
+    ...(attachments === undefined ? {} : { attachments }),
   };
+}
+
+function attachmentsColumn(
+  row: Record<string, SQLOutputValue>,
+): ConversationMessage["attachments"] {
+  const value = row["attachments"];
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed = conversationMessageSchema.shape.attachments.safeParse(
+      JSON.parse(value),
+    );
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function changeStatsColumn(
+  row: Record<string, SQLOutputValue>,
+): ConversationMessage["changes"] {
+  const value = row["change_stats"];
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed = conversationMessageSchema.shape.changes.safeParse(
+      JSON.parse(value),
+    );
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function sessionFromRow(row: Record<string, SQLOutputValue>): SessionSummary {
@@ -800,6 +896,7 @@ function eventTypeColumn(
     case "run.finished":
     case "run.failed":
     case "run.cancelled":
+    case "tool.decision":
       return type;
     default:
       throw new Error(

@@ -1,0 +1,139 @@
+import { expect, test } from "@playwright/test";
+
+test("Changes tab reviews agent edits and sends host-validated decisions", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const messages: unknown[] = [];
+    Object.defineProperty(window, "__nexaMessages", { value: messages });
+    Object.defineProperty(window, "acquireVsCodeApi", {
+      value: () => ({
+        postMessage: (message: unknown) => messages.push(message),
+      }),
+    });
+  });
+  await page.goto("/");
+  const dispatch = (data: unknown) =>
+    page.evaluate(
+      (payload) =>
+        window.dispatchEvent(new MessageEvent("message", { data: payload })),
+      data,
+    );
+  const posted = () =>
+    page.evaluate(
+      () =>
+        (window as Window & { __nexaMessages?: Record<string, unknown>[] })
+          .__nexaMessages ?? [],
+    );
+
+  await dispatch({
+    type: "state.snapshot",
+    protocolVersion: 1,
+    sessionId: "s",
+    sequence: 0,
+    draft: "",
+    messages: [],
+    mode: "agent",
+  });
+  const tab = page.getByRole("button", { name: /^Changes/u });
+  await expect(tab).toHaveCount(0);
+
+  const state = {
+    type: "review.state",
+    view: "inline",
+    mode: "review",
+    available: true,
+    files: [
+      {
+        path: "src/app.ts",
+        kind: "modify",
+        additions: 1,
+        deletions: 1,
+        hunks: [
+          {
+            id: "h1",
+            decision: "pending",
+            line: 2,
+            additions: 1,
+            deletions: 1,
+            truncated: false,
+            lines: [
+              { kind: "context", text: "alpha", before: 1, after: 1 },
+              { kind: "removed", text: "beta", before: 2 },
+              { kind: "added", text: "BETA", after: 2 },
+            ],
+          },
+        ],
+      },
+      {
+        path: "notes/new.md",
+        kind: "create",
+        additions: 1,
+        deletions: 0,
+        hunks: [
+          {
+            id: "h1",
+            decision: "pending",
+            line: 1,
+            additions: 1,
+            deletions: 0,
+            truncated: false,
+            lines: [{ kind: "added", text: "# New", after: 1 }],
+          },
+        ],
+      },
+    ],
+  };
+  await dispatch({ ...state, reveal: true });
+  await expect(tab).toContainText("2");
+  await expect(page.locator(".changes-summary")).toContainText(
+    "2 changes in 2 files",
+  );
+  await expect(page.getByText("Added: BETA")).toBeVisible();
+  await expect(page.getByText("Removed: beta")).toBeVisible();
+  await expect(page.getByLabel("Created")).toBeVisible();
+
+  const file = page
+    .getByRole("listitem")
+    .filter({ hasText: "src/app.ts" })
+    .first();
+  await file.getByRole("button", { name: "Undo", exact: true }).click();
+  await file.getByRole("button", { name: "Line 2" }).click();
+  await page.getByRole("button", { name: "Keep all" }).click();
+  await page.getByRole("radio", { name: "Side by side" }).click();
+  await page.getByRole("button", { name: /Next/u }).click();
+
+  expect(await posted()).toEqual(
+    expect.arrayContaining([
+      {
+        type: "review.decide",
+        path: "src/app.ts",
+        hunkId: "h1",
+        decision: "undo",
+      },
+      { type: "review.open", path: "src/app.ts", hunkId: "h1" },
+      { type: "review.decideAll", decision: "keep" },
+      { type: "review.view.select", view: "side-by-side" },
+      { type: "review.navigate", direction: "next" },
+    ]),
+  );
+
+  await dispatch({
+    ...state,
+    files: [state.files[0]],
+    outcome: {
+      status: "conflict",
+      files: 1,
+      message: "The file changed after the agent wrote it.",
+    },
+  });
+  await expect(page.getByRole("alert").first()).toContainText(
+    "changed after the agent wrote it",
+  );
+
+  // Once everything is decided the tab stays while open, then the queue is empty.
+  await dispatch({ ...state, files: [] });
+  await expect(page.locator(".changes-summary")).toContainText(
+    "No agent changes are awaiting review.",
+  );
+});

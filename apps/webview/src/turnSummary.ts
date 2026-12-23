@@ -62,5 +62,12 @@ export function turnSummary(message: ConversationMessage): string {
       `${plural(stats.codeBlocks, "code block")} (${plural(stats.codeLines, "line")})`,
     );
   if (stats.files > 0) parts.push(`${plural(stats.files, "file")} referenced`);
+  const changes = message.changes;
+  if (changes !== undefined && changes.files > 0)
+    parts.push(
+      `${plural(changes.files, "file")} changed (+${changes.linesAdded} −${changes.linesRemoved})`,
+    );
+  if (changes !== undefined && changes.commands > 0)
+    parts.push(plural(changes.commands, "command"));
   return parts.join(" · ");
 }

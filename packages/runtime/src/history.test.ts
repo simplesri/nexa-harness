@@ -132,8 +132,8 @@ describe("history protocol", () => {
   });
 });
 
-describe("Ask and Plan protocol", () => {
-  it("accepts only the two registered modes and bounded file actions", () => {
+describe("Ask, Plan and Agent protocol", () => {
+  it("accepts only registered modes and bounded file actions", () => {
     expect(
       webviewMessageSchema.safeParse({
         type: "chat.send",
@@ -145,7 +145,14 @@ describe("Ask and Plan protocol", () => {
       webviewMessageSchema.safeParse({
         type: "chat.send",
         text: "Question",
-        mode: "agent",
+        mode: "auto",
+      }).success,
+    ).toBe(false);
+    expect(
+      webviewMessageSchema.safeParse({
+        type: "approval.respond",
+        approvalId: "not-a-uuid",
+        decision: "approve",
       }).success,
     ).toBe(false);
     expect(

@@ -1,0 +1,272 @@
+import { z } from "zod";
+import type {
+  ModelChunk,
+  ToolCall,
+  ToolCallingConversation,
+  ToolSpec,
+} from "./chat.js";
+import type { ToolOperation } from "./permissions.js";
+
+export const MAX_AGENT_STEPS = 24;
+export const MAX_TOOL_RESULT_CHARS = 30_000;
+
+const confirm = z
+  .boolean()
+  .optional()
+  .describe(
+    "Set true to ask the user before this action even when they already allowed it.",
+  );
+
+const relativePath = z
+  .string()
+  .min(1)
+  .max(1_024)
+  .describe("Path relative to the project root, using forward slashes.");
+
+export const AGENT_TOOL_SCHEMAS = {
+  read_file: z.object({
+    path: relativePath,
+    startLine: z.number().int().min(1).optional(),
+    endLine: z.number().int().min(1).optional(),
+  }),
+  list_directory: z.object({
+    path: relativePath.optional(),
+  }),
+  search_text: z.object({
+    query: z.string().min(1).max(256).describe("Literal text to find."),
+    path: relativePath.optional(),
+  }),
+  get_diagnostics: z.object({
+    path: relativePath.optional(),
+  }),
+  create_file: z.object({
+    path: relativePath,
+    content: z.string().max(1_000_000),
+    confirm,
+  }),
+  edit_file: z.object({
+    path: relativePath,
+    oldText: z
+      .string()
+      .min(1)
+      .describe("Exact existing text; it must occur exactly once."),
+    newText: z.string(),
+    confirm,
+  }),
+  delete_file: z.object({ path: relativePath, confirm }),
+  run_command: z.object({
+    command: z.string().min(1).max(2_000),
+    confirm,
+  }),
+} as const;
+
+export type AgentToolName = keyof typeof AGENT_TOOL_SCHEMAS;
+export type AgentToolArgs<Name extends AgentToolName> = z.infer<
+  (typeof AGENT_TOOL_SCHEMAS)[Name]
+>;
+
+export interface AgentToolDefinition extends ToolSpec {
+  readonly name: AgentToolName;
+  readonly operation: ToolOperation;
+}
+
+const DESCRIPTIONS: Readonly<
+  Record<AgentToolName, { operation: ToolOperation; description: string }>
+> = {
+  read_file: {
+    operation: "read",
+    description:
+      "Read a UTF-8 text file in the project, optionally limited to a 1-based line range.",
+  },
+  list_directory: {
+    operation: "read",
+    description: "List the entries of a project directory.",
+  },
+  search_text: {
+    operation: "read",
+    description:
+      "Search project text files for a literal string and return matching lines.",
+  },
+  get_diagnostics: {
+    operation: "read",
+    description:
+      "Return current IDE diagnostics (errors and warnings), optionally for one file.",
+  },
+  create_file: {
+    operation: "create",
+    description:
+      "Create a new file. Fails if the file already exists. May require user approval depending on the permission preset.",
+  },
+  edit_file: {
+    operation: "modify",
+    description:
+      "Replace one exact, unique occurrence of oldText with newText in an existing file. May require user approval depending on the permission preset.",
+  },
+  delete_file: {
+    operation: "delete",
+    description:
+      "Delete an existing file. May require user approval depending on the permission preset.",
+  },
+  run_command: {
+    operation: "terminal",
+    description:
+      "Run a shell command in the project root and return its bounded output. May require user approval depending on the permission preset. Not sandboxed.",
+  },
+};
+
+export const AGENT_TOOLS: readonly AgentToolDefinition[] = (
+  Object.keys(AGENT_TOOL_SCHEMAS) as AgentToolName[]
+).map((name) => ({
+  name,
+  operation: DESCRIPTIONS[name].operation,
+  description: DESCRIPTIONS[name].description,
+  schema: AGENT_TOOL_SCHEMAS[name],
+}));
+
+export function isAgentToolName(name: string): name is AgentToolName {
+  return Object.hasOwn(AGENT_TOOL_SCHEMAS, name);
+}
+
+export type AgentToolStatus = "succeeded" | "failed" | "rejected" | "denied";
+
+export interface AgentToolOutcome {
+  readonly status: AgentToolStatus;
+  /** Text returned to the model; never logged. */
+  readonly content: string;
+}
+
+export interface ValidatedToolCall {
+  readonly id: string;
+  readonly name: AgentToolName;
+  readonly operation: ToolOperation;
+  readonly args: Record<string, unknown>;
+}
+
+export interface AgentToolExecutor {
+  execute(
+    call: ValidatedToolCall,
+    signal: AbortSignal,
+  ): Promise<AgentToolOutcome>;
+}
+
+export interface AgentLoopOptions {
+  readonly executor: AgentToolExecutor;
+  readonly signal: AbortSignal;
+  readonly maxSteps?: number;
+  readonly onChunk?: (chunk: ModelChunk) => void;
+  readonly onInvalidCall?: (call: ToolCall, reason: string) => void;
+}
+
+export interface AgentLoopResult {
+  readonly text: string;
+  readonly steps: number;
+  readonly toolCalls: number;
+  readonly stopReason: "completed" | "max-steps";
+}
+
+function abortIfNeeded(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("The operation was aborted.", "AbortError");
+  }
+}
+
+function bounded(content: string): string {
+  return content.length <= MAX_TOOL_RESULT_CHARS
+    ? content
+    : `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[truncated ${content.length - MAX_TOOL_RESULT_CHARS} characters]`;
+}
+
+/** Runs model steps and sequential tool calls until the model answers without tools. */
+export async function runAgentLoop(
+  conversation: ToolCallingConversation,
+  options: AgentLoopOptions,
+): Promise<AgentLoopResult> {
+  const maxSteps = options.maxSteps ?? MAX_AGENT_STEPS;
+  const parts: string[] = [];
+  let toolCalls = 0;
+  for (let step = 1; step <= maxSteps; step += 1) {
+    abortIfNeeded(options.signal);
+    let stepText = "";
+    const iterator = conversation.step({ signal: options.signal });
+    let next = await iterator.next();
+    while (next.done !== true) {
+      const chunk = next.value;
+      if (chunk.text !== undefined) {
+        const prefix =
+          stepText.length === 0 && parts.length > 0 && chunk.text.length > 0
+            ? "\n\n"
+            : "";
+        stepText += chunk.text;
+        options.onChunk?.({ ...chunk, text: prefix + chunk.text });
+      } else {
+        options.onChunk?.(chunk);
+      }
+      next = await iterator.next();
+    }
+    if (stepText.length > 0) parts.push(stepText);
+    const calls = next.value;
+    if (calls.length === 0) {
+      return {
+        text: parts.join("\n\n"),
+        steps: step,
+        toolCalls,
+        stopReason: "completed",
+      };
+    }
+    const results = [];
+    for (const call of calls) {
+      abortIfNeeded(options.signal);
+      toolCalls += 1;
+      results.push({
+        callId: call.id,
+        content: bounded(await executeCall(call, options)),
+      });
+    }
+    conversation.addToolResults(results);
+  }
+  return {
+    text: parts.join("\n\n"),
+    steps: maxSteps,
+    toolCalls,
+    stopReason: "max-steps",
+  };
+}
+
+async function executeCall(
+  call: ToolCall,
+  options: AgentLoopOptions,
+): Promise<string> {
+  if (!isAgentToolName(call.name)) {
+    options.onInvalidCall?.(call, "unknown-tool");
+    return `Error: unknown tool "${call.name.slice(0, 64)}".`;
+  }
+  const parsed = AGENT_TOOL_SCHEMAS[call.name].safeParse(call.args);
+  if (!parsed.success) {
+    options.onInvalidCall?.(call, "invalid-arguments");
+    return `Error: invalid arguments for ${call.name}: ${parsed.error.issues
+      .slice(0, 3)
+      .map((issue) => `${issue.path.join(".") || "input"} ${issue.message}`)
+      .join("; ")}`;
+  }
+  const outcome = await options.executor.execute(
+    {
+      id: call.id,
+      name: call.name,
+      operation: DESCRIPTIONS[call.name].operation,
+      args: parsed.data as Record<string, unknown>,
+    },
+    options.signal,
+  );
+  switch (outcome.status) {
+    case "succeeded":
+      return outcome.content;
+    case "rejected":
+      return `The user rejected this ${call.name} call. ${outcome.content}`.trim();
+    case "denied":
+      return `Permission denied for ${call.name}. ${outcome.content}`.trim();
+    case "failed":
+      return `Error: ${outcome.content}`;
+  }
+}

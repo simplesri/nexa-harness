@@ -175,10 +175,8 @@ function startHost(
     }),
   );
 
-  const register = (
-    command: string,
-    action: () => unknown | Promise<unknown>,
-  ) => registerCommand(context, command, action, observability);
+  const register = (command: string, action: (...args: unknown[]) => unknown) =>
+    registerCommand(context, command, action, observability);
   register("nexa.openChat", () => createChatPanel(host, context, "chat"));
   register("nexa.openHistory", () => createChatPanel(host, context, "history"));
   register("nexa.openSettings", () =>
@@ -217,7 +215,29 @@ function startHost(
     logger.log("info", "logging.override.cleared");
   });
   register("nexa.newChat", () => host.newSession());
+  register("nexa.attachToChat", async (...args: unknown[]) => {
+    const uris = commandUris(args);
+    if (uris.length === 0) {
+      await vscode.window.showInformationMessage(
+        "Select a file in the Explorer or open one in an editor to attach it to Nexa.",
+      );
+      return;
+    }
+    await vscode.commands.executeCommand("nexa.chatView.focus");
+    await host.attachUris(uris);
+  });
   register("nexa.cancelRun", () => host.cancelCurrentTurn());
+  register("nexa.review.show", () => host.showReview());
+  register("nexa.review.keepAll", () => host.reviewDecideAll("keep"));
+  register("nexa.review.undoAll", () => host.reviewDecideAll("undo"));
+  register("nexa.review.keepHunk", (path, hunkId) =>
+    host.reviewDecideHunk("keep", path, hunkId),
+  );
+  register("nexa.review.undoHunk", (path, hunkId) =>
+    host.reviewDecideHunk("undo", path, hunkId),
+  );
+  register("nexa.review.next", () => host.reviewNavigate("next"));
+  register("nexa.review.previous", () => host.reviewNavigate("previous"));
   register("nexa.retryConfiguration", () => host.initialize());
   register("nexa.setProviderKey", async () => {
     const providers = configuration.snapshot.publisher.providers;
@@ -313,16 +333,34 @@ function workspaceRoots(): string[] {
   );
 }
 
+/**
+ * Resolves files from a context-menu invocation: Explorer passes the clicked
+ * item and the full selection, editor menus pass the document. Falls back to
+ * the active editor when run from the Command Palette.
+ */
+export function commandUris(args: readonly unknown[]): vscode.Uri[] {
+  const [first, second] = args;
+  if (
+    Array.isArray(second) &&
+    second.length > 0 &&
+    second.every((item) => item instanceof vscode.Uri)
+  )
+    return second as vscode.Uri[];
+  if (first instanceof vscode.Uri) return [first];
+  const active = vscode.window.activeTextEditor?.document.uri;
+  return active === undefined ? [] : [active];
+}
+
 function registerCommand(
   context: vscode.ExtensionContext,
   command: string,
-  action: () => unknown | Promise<unknown>,
+  action: (...args: unknown[]) => unknown,
   observability: Observability,
 ): void {
   const commands: Logger =
     observability.logging.logger.child("extension.commands");
   context.subscriptions.push(
-    vscode.commands.registerCommand(command, async () => {
+    vscode.commands.registerCommand(command, async (...args: unknown[]) => {
       const start = performance.now();
       try {
         return await observability.instrumentation.track(
@@ -336,7 +374,7 @@ function registerCommand(
             commands.log("debug", "command.started", {
               messageType: command.toLowerCase(),
             });
-            const result = await action();
+            const result = await action(...args);
             commands.log("debug", "command.finished", {
               messageType: command.toLowerCase(),
               durationMs: Math.round(performance.now() - start),

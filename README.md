@@ -4,7 +4,7 @@ Nexa Harness is a Windows-first VS Code coding-assistant extension with an appli
 
 ## Current implementation
 
-The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, user-selected bounded workspace-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. MCP, skills, model-invoked tools, autonomous editing, cloud observability, memory providers, Supervisor/Advisor surfaces, and voice remain future work.
+The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, host-owned project-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. Phase 5 adds **Agent** mode: model-invoked workspace tools with permission presets, exact-action approvals, native diffs, a reviewable **Changes** tab with per-change keep/undo and verified rollback, Problems diagnostics and approved terminal commands. MCP, skills, cloud observability, memory providers, Supervisor/Advisor surfaces, and voice remain future work.
 
 Publisher configuration is a hard first-install prerequisite. The `nexa-harness` namespace is authored in `publisher-config-mgmt\apps\nexa-harness` (`templates\app-config\app-config.json` and `templates\prompts\assistant.md`). Publish a change by bumping its `version.txt` and running `publish.bat`; it is served from `https://flex-coding-agent-config.sriyell.workers.dev/config/nexa-harness/`. Existing valid cached configuration can be used offline.
 
@@ -28,7 +28,7 @@ pnpm --filter @nexa-harness/webview exec playwright install chromium
 
 To exercise the extension manually, open this repository in VS Code and press **F5** to start an Extension Development Host (the workspace launch configuration builds the extension first). Configure and publish the `nexa-harness` publisher namespace first, then use **Nexa: Set Provider API Key**. The key is stored in VS Code SecretStorage; do not add it to publisher or user configuration files.
 
-Phase 4 F5 checks: choose **Ask** and **Plan** in either chat view and verify the mode stays synchronized in the other; use the paperclip (**Attach workspace file**) button to select a small project file and confirm its content is appended to the shared draft; ask for a Mermaid diagram and a fenced code sample; after the response is saved, use the matching **Create … file** action, enter a root-level `.mmd` or source filename, and inspect the modal before approving. Cancel once and verify no file is created; approve a new name and verify it opens in the editor. Try an existing name and an unsafe extension/path and verify creation is refused without changing any existing file. The file picker and generated-file actions require a trusted workspace. Attachments are included in the user message/history and sent to the configured model when submitted.
+Phase 4 F5 checks: choose **Ask** and **Plan** in either chat view and verify the mode stays synchronized in the other; use the paperclip (**Attach files**) button to select project files and confirm they appear as blue chips above the prompt (the prompt text is unchanged); ask for a Mermaid diagram and a fenced code sample; after the response is saved, use the matching **Create … file** action, enter a root-level `.mmd` or source filename, and inspect the modal before approving. Cancel once and verify no file is created; approve a new name and verify it opens in the editor. Try an existing name and an unsafe extension/path and verify creation is refused without changing any existing file. The file picker and generated-file actions require a trusted workspace. Attached file content is read and sent to the configured model only when you press **Send**.
 
 ## Data and privacy
 
@@ -44,8 +44,62 @@ Phase 4 F5 checks: choose **Ask** and **Plan** in either chat view and verify th
 - Long chats show their latest 100 messages; **Load earlier messages** pages back. File references such as `` `src/app.ts:12` `` or `src/app.ts` open in the editor only when they resolve to a file inside the current project.
 - If the history database cannot be opened, Nexa reports the error and continues with an unsaved in-memory history. A damaged database is renamed `history.sqlite.corrupt-<time>` and a new one is created.
 - **Settings** includes a search box, **Open VS Code settings** and a read-only **Effective configuration** panel. API keys are never shown.
-- **Ask/Plan** modes are prompt profiles, not autonomous agents. **Agent** mode is planned for roadmap Phase 5 with permissions and approvals. In a trusted workspace, the paperclip (**Attach workspace file**) button reads one user-selected file (maximum 128 KiB) and appends it to the shared draft as untrusted context. Submitting that draft sends the attached content to the selected provider and stores it in conversation history.
-- **Create … file** actions appear on saved assistant messages. They create only a new file directly in the project root, with a supported text extension and a 1 MiB size limit. The host asks for a filename and modal confirmation, refuses path separators and existing targets, and opens a successful file in the editor. No existing file is modified; there are no model-invoked workspace tools, subdirectory creation, rename or delete actions yet.
+- **Ask/Plan** modes are prompt profiles, not autonomous agents; **Agent** mode is described below. See **Attaching files** below.
+
+## Attaching files
+
+In a trusted workspace you can attach project files to the next prompt in any mode:
+
+- the paperclip (**Attach files**) button opens a multi-select file picker;
+- right-click a file in the Explorer, an editor or an editor tab and choose **Attach to Nexa** (multi-selection in the Explorer is supported);
+- drag files from the Explorer or editor tabs onto the composer. VS Code requires holding **Shift** while dropping into a webview. Files dragged from Windows Explorer do not expose a path to the webview, so Nexa shows a hint instead of attaching them.
+
+Attachments appear as blue chips above the prompt; **×** removes one. The file in the active editor is attached by default and marked **current file**; remove it to exclude it until you switch to another file. The prompt text never contains file content: each file is read only when you press **Send**, wrapped as clearly marked untrusted context and sent to the model. Explicit attachments clear after sending; the current file is re-sent with each prompt (earlier copies of the same file are dropped from the model history).
+
+Limits come from configuration (`attachments.maxFiles`, default 6 files, and `attachments.maxTotalMegabytes`, default 10 MB, both capped at 50 in code). A selection that would exceed either limit is rejected as a whole with a message; files must be UTF-8 text, and the limit is checked again against their actual size when they are read on **Send**. The current file counts towards the size limit but not the file count. Sent messages show the attached file names; the file content is stored only in the local history database so later turns can include it, and is never shown or logged.
+
+- **Create … file** actions appear on saved assistant messages. They create only a new file directly in the project root, with a supported text extension and a 1 MiB size limit. The host asks for a filename and modal confirmation, refuses path separators and existing targets, and opens a successful file in the editor. No existing file is modified by this action.
+
+## Agent mode
+
+Agent mode lets the model call workspace tools: read, list and search files, read Problems diagnostics, create files, edit existing files by exact text replacement, delete files and run terminal commands. It is available only in a **trusted** workspace with a project folder; otherwise the **Agent** option is disabled. A turn runs at most 24 model steps and stops when you press **Stop**.
+
+Choose what Agent may do without asking from the permissions dropdown next to the mode:
+
+| Preset                         | Read  | Create / Edit | Delete  | Terminal | Network / MCP |
+| ------------------------------ | ----- | ------------- | ------- | -------- | ------------- |
+| **Read-only**                  | allow | blocked       | blocked | blocked  | blocked       |
+| **Ask every time**             | ask   | ask           | ask     | ask      | blocked       |
+| **Ask to run tools** (default) | allow | ask           | ask     | ask      | blocked       |
+| **Auto-edit files**            | allow | allow         | ask     | ask      | blocked       |
+| **Unrestricted in session**    | allow | allow         | allow   | allow    | blocked       |
+| **Fully autonomous**           | allow | allow         | allow   | allow    | blocked       |
+
+- The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. A preset stored by an earlier version as "Ask before changes" migrates to **Ask to run tools**.
+- Under **Unrestricted in session** and **Fully autonomous**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.
+- The model can still ask for confirmation of a specific risky action; that always shows an approval (without **Allow for chat**) even when the preset would allow it.
+
+- Each action appears as a card in the reply. A card that needs approval offers **View diff** (native VS Code diff of the exact proposed content, opened in the active editor group even from the sidebar), **Approve**, **Allow for chat** and **Reject**. Nothing runs without a click; cancelling or finishing the turn expires pending approvals. After a file action succeeds, its card offers **Review change** while it is awaiting review.
+- **Allow for chat** grants last until you start or open another chat or change project. **Revoke chat grants** removes them immediately. Choosing **Allow for chat** for an operation (read, create, edit, delete or terminal) stops further prompts for that operation in the chat unless the model asks for confirmation.
+- The host re-checks every action when it runs: paths must stay inside the project (junctions/symlinks included), `.git`, `.nexa` and `.env*` files are off limits, creates never overwrite, and edits fail if the file changed since the model read it.
+- Commands run with `cmd.exe` in the project root, a 2-minute timeout and 64 KiB of captured output; the process tree is killed on stop or timeout. **Commands are not sandboxed** — review them before approving.
+- Tool cards, like reasoning, are not saved. History keeps the reply plus counts only (files changed, lines added/removed, commands), shown in the grey summary line. The run log records decisions with static codes, never paths, commands or content.
+
+F5 checks: open a trusted folder, choose **Agent** with **Ask to run tools**, and ask it to create a small file and then edit it. Use **View diff**, approve once, reject once, try **Allow for chat** and **Revoke chat grants**, ask it to run `git status`, and press **Stop** while an approval is pending. Verify nothing outside the project or under `.git` can be touched. Switch to **Ask every time** and confirm reads ask too; switch to **Unrestricted in session**, verify actions run without prompts and that **New chat** returns to your saved default.
+
+### Reviewing agent changes
+
+Permission presets decide whether Agent may write; change review decides whether you **keep** what it wrote. With review on (`agent.review.mode: "review"`, the default), every created, edited or deleted file is written to disk so the agent can keep building and testing, and is held for review:
+
+- Before the first write the original is saved to a local checkpoint under `<project>\.nexa\data\checkpoints`. **Keep** commits a change by forgetting the original; **Undo** rolls it back and then verifies the bytes on disk match the original exactly (including BOM and line endings). Undoing a created file deletes it; undoing a deleted file recreates it.
+- A **Changes** tab appears next to Diagnostics with a count of pending changes. Each file shows A/M/D, `+`/`−` counts and its changes as a unified diff with line numbers. Decide per change (**Keep**/**Undo**), per file (**Keep file**/**Undo file**) or everything (**Keep all**/**Undo all**, which asks before undoing). **↑ Prev**/**↓ Next** move through every pending change across files.
+- **Inline** view opens the real file with added lines highlighted, removed lines marked and **Keep | Undo** actions above each change (CodeLens); **Side by side** opens VS Code's diff editor (original ↔ current). Pick the default under **Open in editor as** (saved as `agent.review.view`); each file also offers the other view. Created files open inline with every line highlighted; deleted files always open side by side.
+- In the editor: **Alt+F5** / **Shift+Alt+F5** next/previous change, **Ctrl+Alt+Y** keep and **Ctrl+Alt+N** undo the change at the cursor, plus Keep all / Undo all / navigation buttons in the editor title bar. The status bar shows “N changes in M files”; click it (or run **Nexa: Show Agent Changes**) to open the Changes tab.
+- If you edit a file after the agent changed it, Undo is refused rather than overwriting your work; the file shows a conflict and **Restore original** (which discards your edits too, after confirmation). Save or revert unsaved editor changes before undoing.
+- Pending changes survive **New chat**. If VS Code closes with changes still pending, the next window for the project offers **Keep changes** or **Undo changes**; another open window's review is left alone. Checkpoints older than 30 days are pruned.
+- `agent.review.mode: "auto-keep"` keeps changes as soon as they are written (no checkpoint); `agent.review.revealOnChange` (default `true`) opens each changed file at its first change. Review needs a trusted folder. Logs record only static codes and counts, never paths or content.
+
+F5 checks for review: with **Auto-edit files**, ask Agent to edit two separate places in a file, create a file and delete a scratch file. Verify the Changes tab and badge, undo one change and keep the other, use Alt+F5 and the CodeLens, toggle **Side by side**, then **Undo all** and confirm the created file is gone and the deleted one is back. Edit a changed file yourself and confirm Undo reports a conflict. Close the window with a change pending and confirm the next window offers recovery.
 
 ## Logging and diagnostics
 

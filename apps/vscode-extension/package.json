@@ -64,6 +64,12 @@
         "title": "Nexa: New Chat"
       },
       {
+        "command": "nexa.attachToChat",
+        "title": "Attach to Nexa",
+        "category": "Nexa",
+        "icon": "$(attach)"
+      },
+      {
         "command": "nexa.cancelRun",
         "title": "Nexa: Stop Current Turn"
       },
@@ -102,8 +108,131 @@
       {
         "command": "nexa.resetDiagnosticsLevel",
         "title": "Nexa: Reset Diagnostics Level"
+      },
+      {
+        "command": "nexa.review.show",
+        "title": "Show Agent Changes",
+        "category": "Nexa",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "nexa.review.keepAll",
+        "title": "Keep All Agent Changes",
+        "category": "Nexa",
+        "icon": "$(check-all)",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.undoAll",
+        "title": "Undo All Agent Changes",
+        "category": "Nexa",
+        "icon": "$(discard)",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.keepHunk",
+        "title": "Keep Agent Change at Cursor",
+        "category": "Nexa",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.undoHunk",
+        "title": "Undo Agent Change at Cursor",
+        "category": "Nexa",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.next",
+        "title": "Next Agent Change",
+        "category": "Nexa",
+        "icon": "$(arrow-down)",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.previous",
+        "title": "Previous Agent Change",
+        "category": "Nexa",
+        "icon": "$(arrow-up)",
+        "enablement": "nexa.reviewing"
       }
     ],
+    "keybindings": [
+      {
+        "command": "nexa.review.next",
+        "key": "alt+f5",
+        "when": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.previous",
+        "key": "shift+alt+f5",
+        "when": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.keepHunk",
+        "key": "ctrl+alt+y",
+        "when": "nexa.reviewing && editorTextFocus"
+      },
+      {
+        "command": "nexa.review.undoHunk",
+        "key": "ctrl+alt+n",
+        "when": "nexa.reviewing && editorTextFocus"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "nexa.review.previous",
+          "when": "nexa.reviewing",
+          "group": "navigation@90"
+        },
+        {
+          "command": "nexa.review.next",
+          "when": "nexa.reviewing",
+          "group": "navigation@91"
+        },
+        {
+          "command": "nexa.review.keepAll",
+          "when": "nexa.reviewing",
+          "group": "navigation@92"
+        },
+        {
+          "command": "nexa.review.undoAll",
+          "when": "nexa.reviewing",
+          "group": "navigation@93"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "nexa.review.keepHunk",
+          "when": "nexa.reviewing"
+        },
+        {
+          "command": "nexa.review.undoHunk",
+          "when": "nexa.reviewing"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "nexa.attachToChat",
+          "when": "!explorerResourceIsFolder && resourceScheme == file",
+          "group": "nexa@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "nexa.attachToChat",
+          "when": "resourceScheme == file",
+          "group": "nexa@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "nexa.attachToChat",
+          "when": "resourceScheme == file",
+          "group": "nexa@1"
+        }
+      ]
+    },
     "configuration": {
       "title": "Nexa Harness",
       "properties": {

@@ -69,7 +69,8 @@ button:disabled {
 .app-shell > .timeline,
 .app-shell > .settings-panel,
 .app-shell > .history-panel,
-.app-shell > .diagnostics-panel {
+.app-shell > .diagnostics-panel,
+.app-shell > .changes-panel {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
@@ -293,6 +294,80 @@ nav {
   color: var(--nexa-muted);
   font-size: 0.85em;
 }
+.tool-activity-list {
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.tool-activity {
+  padding: 4px 8px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  border-left-width: 3px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+.tool-activity-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.tool-activity-name {
+  font-weight: 600;
+  flex: none;
+}
+.tool-activity-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+.tool-activity-status {
+  flex: none;
+  color: var(--nexa-muted);
+}
+.tool-awaiting-approval {
+  border-left-color: var(--vscode-editorWarning-foreground, #cca700);
+}
+.tool-succeeded {
+  border-left-color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.tool-failed,
+.tool-denied,
+.tool-rejected {
+  border-left-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+.tool-approval {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.tool-approval button {
+  padding: 2px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  border: 1px solid var(--vscode-button-border, transparent);
+}
+.approve-button {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+.approve-button:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+.tool-approval .secondary-button {
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  background: var(--vscode-button-secondaryBackground, transparent);
+}
+.tool-approval button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
 /* Same horizontal padding so You and Nexa text share one left edge. */
 .user-message {
   padding: 8px 10px;
@@ -342,6 +417,67 @@ nav {
 .composer {
   padding: 10px 10px 8px;
   border-top: 1px solid var(--nexa-border);
+}
+.composer.drop-active {
+  outline: 2px dashed var(--vscode-focusBorder, #007fd4);
+  outline-offset: -4px;
+}
+.attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+.attachment-chips.sent {
+  margin: 6px 0 0;
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 4px 1px 6px;
+  border: 1px solid var(--nexa-border);
+  border-radius: 3px;
+  background: var(--nexa-surface);
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font-size: 0.92em;
+}
+.attachment-chips.sent .attachment-chip {
+  padding-right: 6px;
+}
+.attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-tag {
+  color: var(--nexa-muted);
+  font-style: italic;
+}
+.composer .attachment-remove {
+  width: auto;
+  min-width: 0;
+  padding: 0 3px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.composer .attachment-remove:hover,
+.composer .attachment-remove:focus-visible {
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+.permission-select.unrestricted {
+  border-color: var(--vscode-editorWarning-foreground, #cca700);
+}
+.permission-warning {
+  margin: 6px 0 0;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  font-size: 0.9em;
 }
 .composer textarea,
 input,
@@ -693,4 +829,212 @@ select {
   border-radius: 6px;
   font-family: var(--vscode-editor-font-family, monospace);
   white-space: pre-wrap;
+}
+
+/* Change review (Changes tab) */
+.nav-badge {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background, #4d4d4d);
+  color: var(--vscode-badge-foreground, white);
+  font-size: 0.8em;
+  line-height: 16px;
+  text-align: center;
+}
+.changes-panel {
+  padding: 10px;
+}
+.changes-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.changes-actions,
+.changes-file-actions,
+.changes-hunk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.changes-actions button {
+  padding: 2px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  cursor: pointer;
+}
+.changes-actions .secondary-button,
+.changes-actions .icon-text-button {
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  background: var(--vscode-button-secondaryBackground, transparent);
+}
+.changes-actions button:disabled,
+.changes-file-actions button:disabled,
+.changes-hunk-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.changes-view-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+.changes-view-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.changes-outcome {
+  margin: 6px 0;
+  color: var(--nexa-muted);
+}
+.changes-outcome.conflict,
+.changes-conflict {
+  color: var(--vscode-editorWarning-foreground, #bd8b00);
+}
+.changes-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+.changes-files,
+.changes-hunks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.changes-file {
+  margin-top: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--nexa-border);
+}
+.changes-file-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.changes-expand {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: var(--vscode-foreground, inherit);
+  cursor: pointer;
+}
+.changes-kind {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-weight: 700;
+}
+.changes-kind.kind-create {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
+}
+.changes-kind.kind-modify {
+  color: var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
+}
+.changes-kind.kind-delete {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c);
+}
+.changes-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, #007fd4);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.changes-stats,
+.changes-decision {
+  white-space: nowrap;
+  font-size: 0.9em;
+}
+.changes-decision {
+  color: var(--nexa-muted);
+}
+.stat-added {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
+}
+.stat-removed {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c);
+}
+.keep-text {
+  color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.changes-hunk {
+  margin-top: 6px;
+  border-left: 3px solid transparent;
+  padding-left: 4px;
+}
+.changes-hunk.current {
+  border-left-color: var(--vscode-editorWarning-foreground, #bd8b00);
+}
+.changes-hunk.decided {
+  opacity: 0.6;
+}
+.changes-hunk-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.changes-diff {
+  margin: 4px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--nexa-border);
+  border-radius: 4px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: var(--vscode-editor-font-size, 12px);
+  line-height: 1.45;
+}
+.diff-line {
+  display: flex;
+  white-space: pre;
+}
+.diff-gutter {
+  flex: 0 0 3.2em;
+  padding-right: 4px;
+  color: var(--vscode-editorLineNumber-foreground, #858585);
+  text-align: right;
+  user-select: none;
+}
+.diff-sign {
+  flex: 0 0 1.2em;
+  text-align: center;
+  user-select: none;
+}
+.diff-text {
+  flex: 1 0 auto;
+}
+.diff-added {
+  background: var(
+    --vscode-diffEditor-insertedLineBackground,
+    rgba(63, 185, 80, 0.18)
+  );
+}
+.diff-removed {
+  background: var(
+    --vscode-diffEditor-removedLineBackground,
+    rgba(241, 76, 76, 0.18)
+  );
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

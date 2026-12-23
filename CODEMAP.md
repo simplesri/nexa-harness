@@ -6,16 +6,30 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/index.ts`
 
-- Re-exports `chat.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts`).
+- Re-exports `agent.ts`, `chat.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
 
 ### `src/protocol.ts`
 
 - Constants/types: `PROTOCOL_VERSION`, `MAX_MESSAGE_CHARS`, `MAX_HISTORY_PAGE`, `MAX_MESSAGE_PAGE`, `SNAPSHOT_MESSAGE_LIMIT`, `MAX_HISTORY_QUERY_CHARS`, `MAX_PROMPT_PREVIEW_CHARS`, `MAX_SESSION_TITLE_CHARS`, `MAX_INSPECTION_CHARS`, `AGENT_MODES`, `AgentMode`.
 - Schemas/types: `conversationMessageSchema` / `ConversationMessage` (optional assistant `durationMs`, `inputTokens`, `outputTokens`), `historySessionSchema` / `HistorySession`, `historyPromptSchema` / `HistoryPrompt`, `SessionCursor`, `PromptCursor`, `webviewMessageSchema` / `WebviewMessage` (incl. `history.*`, `session.open|delete|export`, `prompt.reuse`, `workspace.open`, `config.inspect`, `settings.native.open`), `runtimeEventSchema` / `RuntimeEvent` (incl. `history.*.result`, `history.changed`, `action.notice`, `config.inspect.result`).
 - Ask/Plan messages: `chat.send` (optional mode), `agent.mode.select`; host events `agent.mode.state` and mode in `state.snapshot`.
-- Workspace action messages: `workspace.file.attach` and `workspace.file.create` (persisted assistant message ID plus optional bounded code-block index).
+- Workspace action messages: `workspace.file.create` (persisted assistant message ID plus optional bounded code-block index).
+- Attachments: `MAX_ATTACHMENT_ITEMS`, `MAX_DROPPED_URIS`, `CURRENT_FILE_ATTACHMENT_ID` (`current-file`), `attachmentRefSchema` / `AttachmentRef` (`path`, `bytes`, optional `current`), optional user `conversationMessage.attachments`; webview messages `attachments.pick`, `attachments.add` (`uris`), `attachments.remove` (`id`); host event `attachments.state` (`items`, `maxFiles`, `maxTotalBytes`).
+- Review: `REVIEW_DECISIONS`, `REVIEW_FILE_KINDS`, `REVIEW_HUNK_DECISIONS`, `MAX_REVIEW_FILES`/`HUNKS`/`HUNK_LINES`/`LINE_CHARS`; `reviewDiffLineSchema`, `reviewHunkSchema`, `reviewFileSchema`, `reviewOutcomeSchema`, `reviewStateSchema` (host event `review.state`, optional `cursor`, `outcome`, `reveal`) with types; webview messages `review.decide`, `review.decideAll`, `review.restore`, `review.open`, `review.navigate`, `review.view.select`.
 - `sessionUsageSchema` / `SessionUsage` — host event `session.usage`: provider-reported conversation spend (input/output), reported/unreported turn counts, and optional last-completed-request `context` occupancy. Sent after each snapshot and after every turn ends.
 - `config.state` provider `recommendedModels` entries carry an optional `contextWindowTokens`.
+- Agent (Phase 5): `TOOL_ACTIVITY_STATUSES`, `ToolActivityStatus`, `MAX_TOOL_TARGET_CHARS`, `MAX_TOOL_ACTIVITIES`, `toolActivitySchema` / `ToolActivity`; `conversationMessageSchema.changes` (count-only `files`, `linesAdded`, `linesRemoved`, `commands`); webview messages `agent.permission.select`, `approval.respond` (`approve` | `approve-session` | `reject`), `approval.diff`, `agent.grants.revoke`; host events `agent.permission.state` (`preset`, offered `presets`, `grants`, `available`), `chat.tool` (no sequence; upsert by `callId`), and optional `run.tools` in `state.snapshot`.
+
+### `src/permissions.ts`
+
+- `TOOL_OPERATIONS` / `ToolOperation`, `PERMISSION_PRESETS` / `PermissionPreset` (`read-only`, `ask-always`, `ask-tools`, `auto-edit`, `session-unrestricted`, `autonomous`), `DEFAULT_PERMISSION_PRESET` (`ask-tools`), `PERMISSION_PRESET_LABELS`, `PERMISSION_PRESET_DESCRIPTIONS`, `SESSION_ONLY_PRESETS`, `PERMISSION_PRESET_STRICTNESS`, `GRANTABLE_OPERATIONS` / `GrantableOperation` (read, create, modify, delete, terminal), `PermissionDecision`, internal `ALLOW_WORKSPACE_TOOLS`, `PRESET_POLICY`.
+- `decidePermission(preset, operation, grants, confirmRequested?)` (grants relax only `ask`, never `deny`; model `confirm` turns `allow` into `ask`), `stricterPreset`, `migratePermissionPreset` (legacy `ask` → `ask-tools`), `isGrantableOperation`, `isPermissionPreset`.
+
+### `src/agent.ts`
+
+- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `AGENT_TOOLS`, `isAgentToolName`.
+- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions`, `AgentLoopResult`.
+- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, executes through the injected executor, bounds results, stops at the step cap or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
 
 ### `src/settings.ts`
 
@@ -23,11 +37,11 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/profiles.ts`
 
-- `buildProfilePrompt` — applies per-turn Ask or Plan instructions without introducing another agent loop.
+- `buildProfilePrompt` — applies per-turn Ask, Plan or Agent instructions without introducing another agent loop.
 
 ### `src/chat.ts`
 
-- Types: `PromptMessage`, `ModelUsage`, `ModelChunk`, `StreamingChatModel`, `ModelFactory`.
+- Types: `PromptMessage`, `ModelUsage`, `ModelChunk`, `StreamingChatModel` (optional `startToolConversation(messages, tools)` for tool-capable adapters), `ModelFactory`.
 - `langChainMessages` — maps protocol roles to LangChain messages.
 - `chunkText` — extracts text from provider chunks.
 - `reasoningText` — extracts only provider-exposed reasoning text.
@@ -38,6 +52,9 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 - Schemas/types: provider, publisher and user settings; `PublisherConfig`, `UserSettings`, `ProviderConfig`, `EffectiveSettings`, `PROVIDER_ADAPTERS`, `ProviderAdapter`, internal `ADAPTER_BASE_URLS`.
 - `recommendedModelsSchema`, `RecommendedModels`, `RecommendedModel`, `MAX_RECOMMENDED_MODELS`, `MAX_CONTEXT_WINDOW_TOKENS` — the `models/recommended-models.json` catalog (optional `contextWindowTokens`).
+- `ATTACHMENT_LIMITS`, internal `agentConfigSchema`, `attachmentsConfigSchema`; `EffectiveAgentSettings`, `EffectiveAttachmentSettings`; `EffectiveSettings.agent` / `.attachments`.
+- Review settings: `REVIEW_MODES` (`review`, `auto-keep`), `REVIEW_VIEWS` (`inline`, `side-by-side`), `ReviewMode`, `ReviewView`, internal `reviewConfigSchema` (`agent.review.mode`/`view`/`revealOnChange`), `EffectiveReviewSettings` on `EffectiveAgentSettings.review` (user ?? publisher ?? `review`/`inline`/`true`).
+- `resolveAgentSettings` (user may narrow presets and pick a default among them), `resolveAttachmentSettings` (files and MB → bytes).
 - `resolveEffectiveSettings` — validates and resolves publisher defaults plus user overrides.
 - `resolveRecommendedModels` — merges publisher and user model suggestions per provider (user wins; `hidden` removes).
 - `providerDefaultBaseUrl` — publisher `defaultBaseUrl` or the adapter's built-in endpoint.
@@ -69,6 +86,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `observability.test.ts` — event validation, collector ordering/gaps, projection, routing and logging-config parsing.
 - `history.test.ts` — setting descriptors/search, history protocol bounds and `history.operation`/`workspace.navigation` registration.
 - `profiles.test.ts` — Ask/Plan profile safety boundaries.
+- `agent.test.ts` — agent loop, invalid tool calls, cancellation, step cap, preset policy, model confirmation, strictness and legacy migration.
+- `configuration.test.ts` also covers agent preset narrowing and attachment limit defaults.
 
 ## `apps/vscode-extension` — authoritative VS Code host
 
@@ -79,7 +98,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `startHost` — binds the selected project to the diagnostics sinks and registers host and diagnostics commands.
 - `deactivate` — disposes the active host and drains observability within a bounded deadline.
 - `workspaceRoots` — reads workspace folder paths.
-- `registerCommand` — registers user-visible commands with error reporting.
+- `registerCommand` — registers user-visible commands with error reporting; passes command arguments through.
+- `commandUris` — resolves `nexa.attachToChat` targets (Explorer multi-selection, a clicked resource, else the active editor).
 
 ### `src/chatHost.ts`
 
@@ -87,7 +107,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `ChatHost.#openStore` — opens project history with recovery notice or an in-memory fallback.
 - `ChatHost.#querySessions`, `#queryPrompts`, `#pageMessages`, `#deleteSession`, `#exportSession`, `#reusePrompt` — Phase 3 history handlers (`history.operation` events).
 - `ChatHost.#openWorkspaceReference` — validated editor navigation (`workspace.navigation`); `#inspectConfiguration` — read-only effective configuration without secrets.
-- `ChatHost.#attachWorkspaceFile`, `#createFileFromMessage` — trusted workspace checks, bounded user-selected reads, confirmed create-only artifact generation and editor open (`workspace.file` operations).
+- `ChatHost.#createFileFromMessage` — trusted workspace checks, confirmed create-only artifact generation and editor open (`workspace.file` operations).
+- Attachments: public `attachUris` (the `nexa.attachToChat` command); fields `#attachments` (`AttachmentList`), `#currentFile`, `#dismissedCurrentFile`, `#currentFileRefresh`; `#attachmentLimits`, `#attachmentRoot`, `#pickAttachments` (multi-select dialog), `#addAttachments` (validate via `statWorkspaceFile`, whole-batch limits), `#removeAttachment`, `#visibleCurrentFile`, `#attachmentsStateEvent`, `#queueCurrentFileRefresh` / `#refreshCurrentFile` (active editor tracking), `#readAttachments` (reads on send within one byte budget). `#prepareTurn` builds the prompt history with `promptHistoryContents` and stores serialized context through `startTurn`; `#executeTurn` takes `promptHistory`. Module helper `parseFileUris`.
 - Private `#initializeConfiguration` serializes startup and retry synchronization.
 - `ChatHost.#applyProjectRoot` — swaps project-scoped storage after cancellation.
 - `ChatHost.#dispose`, `#attach`, `#onMessage` — lifecycle and validated bridge handling.
@@ -96,30 +117,32 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `ChatHost.#logClientDiagnostic` — host-assigned severity and per-view rate limit for webview diagnostics.
 - Types `InitialScreen` (`chat`, `history`, `settings`, `diagnostics`), `MessageOf`, `ViewState` (`viewKind`).
 - `ChatHost.#refreshModels`, `#publishConfigState`, `#setStatus`, `#sendStatus`, `#sendSnapshot`, `#sessionUsageEvent`, `#publishSnapshot`, `#broadcast`, `#post`. `#sessionUsageEvent` builds `session.usage` and is sent after each snapshot and in `#executeTurn`'s `finally`. Cancelled and failed run events also persist reported tokens.
+- Agent (Phase 5): constants `PERMISSION_PRESET_KEY` (legacy globalState key, migrated once), `PROPOSED_SCHEME` (`nexa-proposed:` content provider for diffs), `MAX_DIAGNOSTIC_LINES`; fields `#permissionOverride` (session-only preset), `#sessionGrants`, `#approvals`, `#toolLogger`; getter `#permissionPreset` (override, else configured default); `#migrateLegacyPermissionPreset`, `#resetChatScopedState` (override, attachments, dismissal and grants on new/opened chat or project change). `#executeTurn`'s agent branch builds an `AgentToolHost` and runs `runAgentLoop`, broadcasting `chat.tool` and summing usage across steps. Helpers `#agentUnavailableReason`, `#permissionStateEvent`, `#selectPermissionPreset`, `#resetGrants`, `#showProposedDiff`, `#formatDiagnostics`; module functions `addTokens`, `severityName`. Handlers for `agent.permission.select`, `approval.respond`, `approval.diff`, `agent.grants.revoke`; approvals expire in the turn's `finally`.
 - `ChatHost.#nextSequence`, `#getOrCreateSession`, `#appendRunEventIfPossible`, `#html`.
 - `createChatPanel` — opens the center-editor chat or settings panel.
 - `immutableSettings`, `isAbortError`, `safeErrorMessage` — host helpers.
 
 ### `src/configurationService.ts`
 
-- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `saveSettings`, `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`.
+- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveSettings`, `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`.
 - Type `ConfigSnapshot` (incl. `recommendedModels`).
 - Private methods: `#requireSnapshot`, `#loadSnapshot`, `#readModelCatalog`, `#saveSettings`.
 - Helpers: `publisherFolderRoot`, `getWithTimeout`, `readBoundedJson`, `readBoundedText`, `readBoundedResponseText`, `readUserSettings`, `readSystemPrompt`, `atomicWrite`, `isMissingFile`, `parseModelList`, `safeErrorMessage`.
 
 ### `src/sessionStore.ts`
 
-- Constants/types: `HISTORY_SCHEMA_VERSION` (3: adds `messages.duration_ms`), `MEMORY_DATABASE`, `StoredRunEvent`, `StoredEvent`, `SessionSummary`, `HistoryPage`, `MessagePage`, `SessionExport`.
-- `SessionStore` property `persistent`; methods: constructor, `createSession`, `latestSession`, `getSession`, `searchSessions`, `searchPrompts`, `pageMessages`, `getPrompt`, `getMessage`, `exportSession`, `deleteSession`, `listMessages`, `appendMessage`, `startTurn`, `finishTurn`, `appendRunEvent`, `listRunEvents`, `sessionUsage`, `close`. `sessionUsage` totals provider-reported run-event tokens and counts unreported turns, never estimating them; its context figure comes from the last finished run.
+- Constants/types: `HISTORY_SCHEMA_VERSION` (5: v3 added `messages.duration_ms`, v4 count-only `messages.change_stats` JSON, v5 `messages.attachments` refs and host-only `messages.attachment_context`), `MEMORY_DATABASE`, `StoredRunEvent`, `StoredEvent`, `SessionSummary`, `HistoryPage`, `MessagePage`, `SessionExport`.
+- `SessionStore` property `persistent`; methods: constructor, `createSession`, `latestSession`, `getSession`, `searchSessions`, `searchPrompts`, `pageMessages`, `getPrompt`, `getMessage`, `exportSession`, `deleteSession`, `listMessages`, `listAttachmentContexts`, `appendMessage`, `startTurn` (optional attachment context), `finishTurn`, `appendRunEvent`, `listRunEvents`, `sessionUsage`, `close`. `sessionUsage` totals provider-reported run-event tokens and counts unreported turns, never estimating them; its context figure comes from the last finished run.
 - Private methods: `#checkDatabase`, `#migrate` (transactional; adds missing columns after the create script), `#hasColumn`, `#nextOrdinal`, `#nextEventSequence`, `#insertMessage`, `#insertRunEvent`, `#transaction`.
-- Helpers: `openSessionStore`, `isCorruptDatabase`, `eventMetadata`, `tokenMetadata`, `sessionFromRow`, `roleColumn`, `eventTypeColumn`, `stringColumn`, `parseMetadata`, `optionalStringColumn`, `numberColumn`, `likePattern`, `messageFromRow`.
+- Helpers: `openSessionStore`, `isCorruptDatabase`, `eventMetadata`, `tokenMetadata`, `sessionFromRow`, `roleColumn`, `eventTypeColumn`, `stringColumn`, `parseMetadata`, `optionalStringColumn`, `numberColumn`, `changeStatsColumn`, `attachmentsColumn`, `likePattern`, `messageFromRow`.
 
 ### Other host modules
 
 - `src/historyExport.ts`: `HistoryExportFormat`, `HISTORY_EXPORT_VERSION`, `formatSessionExport`, `exportFileName`, internal `singleLine`.
 - `src/workspaceLinks.ts`: `WorkspaceReferenceResult`, `resolveWorkspaceReference`, internal `contains`.
-- `src/workspaceFiles.ts`: `MAX_WORKSPACE_READ_BYTES`, `MAX_WORKSPACE_CREATE_BYTES`, `WorkspaceCodeBlock`, `extractWorkspaceCodeBlocks`, `extensionForLanguage`, `readWorkspaceFile`, `createWorkspaceFile`, `validateWorkspaceFileName`, internal `isContained`, `filesystemError`.
+- `src/workspaceFiles.ts`: `MAX_WORKSPACE_READ_BYTES`, `MAX_WORKSPACE_CREATE_BYTES`, `WorkspaceCodeBlock`, `extractWorkspaceCodeBlocks`, `extensionForLanguage`, `statWorkspaceFile` (attachment validation without reading), `readWorkspaceFile`, `createWorkspaceFile`, `validateWorkspaceFileName`, `formatBytes`, internal `isContained`, `filesystemError`.
 
+- `src/attachments.ts`: `AttachmentCandidate`, `AttachmentItem`, `AttachmentFile`; `AttachmentList` — getters `items`, `totalBytes`, methods `has`, `add` (dedupes, throws over limits), `remove`, `clear`; `limitError`, `buildAttachmentContext` (untrusted delimited blocks), `withAttachmentContext`, `serializeAttachmentFiles`, `parseAttachmentFiles`, `promptHistoryContents` (keeps only the newest copy of a re-attached file), `samePath`, internal `pathKey`. Tests: `src/attachments.test.ts`.
 - `src/project.ts`: `ProjectScope`, `resolveProjectRoot`, `createProjectScope`, `canonicalPath`, `samePath`.
 - `src/logging.ts`: `LogLocation`, `Logger` (`log`, `child`, `isLevelEnabled`), `LogOutput`, `OutputChannelId`, `LoggingServiceOptions`, `LoggingService`, `prepareLogDirectory`, `logFileName`, `pruneLogFiles`, internal `locationKey`, `CLOSE_FILE` queue marker. `FileSink` — constructor, `activeFile`, `configure`, `write`, `health`, `closeCurrentFile`, `dispose`, private `#flush`, `#schedule`, `#drain`, `#setState`. `createLoggingService` returns `logger`, `scoped`, `setConfig`, `setOverride`, `setLocation`, `location`, `databaseLocation`, `logDirectory`, `activeLogFile`, `closeLogFile`, `health`, `dispose`.
 - `src/observability.ts`: `ObservabilityOptions`, `Observability` (`hostSessionId`, `logging`, `collector`, `instrumentation`, `health`, `queryLogs`, `setConfig`, `dispose`), `createObservability`.
@@ -127,6 +150,22 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `src/observabilityWorker.ts` (worker thread; `node:` imports only): `WorkerLogRecord`, `WorkerEventRecord`, `WorkerLogQuery`, `WorkerRequest`, `WorkerResponse`, `WorkerLogRow`; internal `closeCurrent`, `openDatabase`, `write`, `maintain`, `query`, `errorCode`, `handle`.
 - Tests: `src/sessionStore.test.ts`, `src/historyExport.test.ts`, `src/workspaceLinks.test.ts`, `src/project.test.ts`, `src/logging.test.ts`, `src/observability.test.ts` (real worker via `observabilityWorker.ts`).
 - `src/workspaceFiles.test.ts` — create-only race, traversal, junction/symlink containment and artifact extraction.
+
+### Agent host modules (Phase 5)
+
+- `src/agentTools.ts`: `MAX_AGENT_READ_BYTES`, `MAX_AGENT_WRITE_BYTES`, `AgentToolError` (`code`), `ResolvedTarget`, `StagedChangeKind`, `StagedChange`, `contentHash`. `AgentWorkspace` — constructor, `resolve`, `readFile` (line ranges, records content hash), `listDirectory`, `searchText`, `stageCreate`, `stageEdit` (unique exact match), `stageDelete`, `apply` (re-checks hash/no-overwrite; modify uses `r+` + truncate on Windows), private `#root`, `#readBytes`, `#checkWriteSize`. Internals `lineCount`, `isContained`, `isEnvironmentFile`, `errorCode`, `toolFailure`, `decodeText`, `exists`, `displayPath`, `PROTECTED_SEGMENTS` (`.git`, `.nexa`), search bounds.
+- `src/agentExecutor.ts`: `PendingApprovalContext`, `AgentPermissionState`, `AgentExecutorPorts`, `AgentChangeSummary`. `AgentToolHost` (implements `AgentToolExecutor`) — constructor, `execute`, private `#effectivePreset` (stricter of snapshot and current), `#stage`, `#approve`, `#read`, `#audit`. Internals `targetOf`, `optionalString`, `optionalNumber`, `verb`, `changeDetail`, `commandSummary`.
+- `src/approvals.ts`: `ApprovalDecision`, `ApprovalOutcome`, `ApprovalBroker<T>` — `request`, `context`, `respond` (false when unknown/answered/expired), `expireRun`.
+- `src/commandRunner.ts`: `COMMAND_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_CHARS`, `CommandResult`, `CommandOptions`, `runShellCommand`, internal `killTree` (`taskkill /T /F`).
+- Tests: `src/agentTools.test.ts`, `src/agentExecutor.test.ts`, `src/approvals.test.ts`, `src/commandRunner.test.ts`.
+
+### Agent change review — `src/review/`
+
+- `reviewModel.ts`: `StagedFile`, `StagedHunk`, `netKind`, `buildHunks` (whole-file `h1` for create/delete or over `MAX_REVIEW_HUNKS`), `countLines`, `rebaseAfterUndo`, `pendingHunks`, `isDecided`, `reviewKey`, `toReviewFile`; internal `hunkRows`.
+- `reviewService.ts`: `ReviewWorkspace`, `DecisionOutcome`, `ReviewServiceOptions`, `decodeCheckpoint`. `ReviewService` — `files`, `ownerId`, `file`, `pendingCount`, `track`, `decide`, `decideAll`, `restore`, `refresh`, `orphanedCheckpoints`, `release`, `recover`; private `#ownerAlive`, `#ownerFile`, `#enqueue`, `#decideNow`, `#undo`, `#restoreOriginal`, `#verify`, `#detectConflict`, `#replace`, `#setConflict`, `#settle`, `#settleCheckpoint`, `#ensureCheckpoint`, `#forget`. Internals `ReviewConflict`, `bytesHash`, `decode`, `encodeCheckpoint`, `userReason`.
+- `reviewController.ts`: `ORIGINAL_SCHEME` (`nexa-original`), `CHECKPOINT_MAX_AGE_MS`. `ReviewController` — `reviewing`, `apply`, `state`, `decide`, `decideAll` (modal before undo), `restore`, `open`, `navigate`, `selectView`, `hunkAtCursor`, `recoverOrphans`, `dispose`; private `#reveal`, `#originalUri`, `#isDirty`, `#changed`, plus decoration, CodeLens and status-bar helpers.
+- Wiring: `chatHost.ts` `showReview`, `reviewDecideAll`, `reviewDecideHunk`, `reviewNavigate`, `#createReview`, `#rememberProposal`, `#showProposedDiff`; `agentExecutor.ts` `AgentExecutorPorts.applyChange`; `extension.ts` `nexa.review.*` commands.
+- Tests: `src/review/reviewService.test.ts`.
 
 ## `apps/webview` — shared React client
 
@@ -137,7 +176,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `App.updateDraft`, `App.submit`, `App.saveSettings`, `App.inspectConfiguration`, `App.loadEarlier` — draft/turn/settings/inspection/paging handlers.
 - `App.startNewChat` — returns to the Chat screen, clears error/notice/transient reasoning and posts `session.new`.
 - `Message` — renders a persisted message: role header with a reply copy icon (assistant only), transient `ReasoningBlock`, `ReplyContent` (assistant) or `MessageContent` (user), code-block file actions and the grey `turnSummary` line.
-- `TransientReasoning`, `appendReasoning`, `linkReasoning` — in-memory reasoning by run, linked to the saved message on `chat.finished` (bounded to 50 runs / 400K chars; never persisted or sent to the host).
+- `TransientReasoning`, `EMPTY_TRANSIENT`, `pruneRuns`, `appendReasoning`, `upsertTools`, `linkReasoning` — in-memory reasoning and tool activity by run, linked to the saved message on `chat.finished` (bounded to 50 runs / 400K chars; never persisted or sent to the host).
+- `PermissionState`, `MODE_LABELS` — Agent availability/preset/grants from `agent.permission.state`; the composer shows the Agent option (disabled when unavailable), a permissions select and **Revoke chat grants**.
 - `modelOptions` — Model dropdown entries: recommended (display names), provider default, discovered and current models, de-duplicated.
 - `handleEvent` — applies validated snapshots, mode changes, stream deltas, errors, configuration, run usage and `session.usage` totals (reset on each snapshot).
 
@@ -156,6 +196,11 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `PaperclipIcon` — attach-file icon; `NEXA_BUILD_NUMBER`/`BUILD_TIME_LABEL` — build info in the bottom status bar (from `__NEXA_BUILD_NUMBER__`/`__NEXA_BUILD_TIME__`, declared in `src/build-info.d.ts` and defined in `vite.config.ts`).
 - `Message` — renders persisted messages; assistant messages expose fenced-block file creation actions.
 
+### `src/ChangesPanel.tsx`
+
+- `ChangesPanel({ state })` — Changes tab; internals `ChangedFile`, `Hunk`, `KIND_MARKS`, `KIND_LABELS`.
+- `ReviewPathsContext`, `useReviewPaths`, `reviewPathKey`, `reviewPaths`, `pendingCount` — shared with `App` (tab badge, reveal on `review.state.reveal`) and `TurnParts`.
+
 ### `src/TurnParts.tsx`, `src/replySections.ts` and `src/turnSummary.ts`
 
 - `CopyButton({ text, label, className? })` — small icon that sends `clipboard.copy` with the raw Markdown source; shows a check and `"<label>: copied"` for 1.5s.
@@ -165,7 +210,8 @@ This map points assistants to source symbols without implying that roadmap-only 
   - the visible text is identical to the source.
 - `splitReplySections`, `ReplySection`, `ReplySegment`, `sectionCopyText`; internals `FENCE_OPEN`, `HEADING`, `MAX_SECTIONS` — splitting that keeps all text, with heading sections, nested code segments, fence-aware headings and unclosed fences while streaming.
 - `ReasoningBlock({ text, streaming })` — always-visible reasoning section, about 10 lines tall with its own scrollbar; follows the stream while pinned to the bottom.
-- `replyStats`, `ReplyStats`, `formatDuration`, `turnSummary` — model · duration · tokens · lines · code blocks · files referenced; unknown parts are omitted.
+- `ToolActivityList({ activities })` — Agent tool cards (tool label, target, status/detail); internal `ApprovalActions` sends `approval.diff` / `approval.respond`; succeeded create/edit/delete cards in review show **Review change** (`review.open`); `WRITE_TOOLS`, `TOOL_LABELS`, `STATUS_LABELS`.
+- `replyStats`, `ReplyStats`, `formatDuration`, `turnSummary` — model · duration · tokens · lines · code blocks · files referenced · files changed (+/−) · commands; unknown parts are omitted.
 - Tests: `src/turnSummary.test.ts`, `src/replySections.test.ts`.
 
 ### `src/History.tsx`, `src/MessageContent.tsx`, `src/types.ts`
@@ -193,5 +239,5 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 - `src/main.tsx` installs error reporting and mounts `App` inside `ErrorBoundary`.
 - `vite.config.ts` builds static webview assets into the extension's `media` folder.
-- `playwright.config.ts`, `e2e/chat.spec.ts`, `e2e/diagnostics.spec.ts`, `e2e/history.spec.ts`, `e2e/phase4.spec.ts` — browser smoke coverage using a stub VS Code bridge.
+- `playwright.config.ts`, `e2e/chat.spec.ts`, `e2e/diagnostics.spec.ts`, `e2e/history.spec.ts`, `e2e/phase4.spec.ts`, `e2e/agent.spec.ts` — browser smoke coverage using a stub VS Code bridge.
 - `vitest.config.ts` — keeps Playwright specs out of Vitest discovery.

@@ -28,6 +28,38 @@ afterEach(async () => {
 });
 
 describe("SessionStore", () => {
+  it("returns attachment names with prompts but keeps sent file content host-side", () => {
+    store = new SessionStore(MEMORY_DATABASE);
+    const session = store.createSession("workspace");
+    const prompt = {
+      id: "message-1",
+      role: "user" as const,
+      content: "explain",
+      createdAt: new Date().toISOString(),
+      attachments: [{ path: "src/a.ts", bytes: 9, current: true }],
+    };
+    store.startTurn(
+      session.id,
+      prompt,
+      {
+        type: "run.started",
+        runId: "run-1",
+        providerId: "deepseek",
+        modelId: "deepseek-chat",
+        configDigest: "digest",
+      },
+      '[{"path":"src/a.ts","content":"canary-file-content"}]',
+    );
+
+    expect(store.listMessages(session.id)).toEqual([prompt]);
+    expect(JSON.stringify(store.listMessages(session.id))).not.toContain(
+      "canary-file-content",
+    );
+    expect(store.listAttachmentContexts(session.id).get("message-1")).toContain(
+      "canary-file-content",
+    );
+  });
+
   it("rolls back a failed completion without partially saving an assistant message", async () => {
     directory = await mkdtemp(join(tmpdir(), "nexa-history-"));
     store = new SessionStore(join(directory, "history.sqlite"));
@@ -105,6 +137,7 @@ describe("SessionStore", () => {
         content: "a",
         createdAt: now,
         durationMs: 4200,
+        changes: { files: 2, linesAdded: 10, linesRemoved: 3, commands: 1 },
       },
       { inputTokens: 100, outputTokens: 20 },
       { type: "run.finished", runId: "r1", inputTokens: 100, outputTokens: 20 },
@@ -113,6 +146,17 @@ describe("SessionStore", () => {
       durationMs: 4200,
       inputTokens: 100,
       outputTokens: 20,
+      changes: { files: 2, linesAdded: 10, linesRemoved: 3, commands: 1 },
+    });
+    // Tool audit records never count as usage.
+    history.appendRunEvent(session.id, {
+      type: "tool.decision",
+      runId: "r1",
+      callId: "c1",
+      toolName: "edit_file",
+      operation: "modify",
+      decision: "approve",
+      status: "succeeded",
     });
     expect(history.getMessage(session.id, "r1-u")).not.toHaveProperty(
       "durationMs",

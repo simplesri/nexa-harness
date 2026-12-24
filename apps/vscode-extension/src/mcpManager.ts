@@ -178,6 +178,25 @@ export class McpManager {
     return false;
   }
 
+  /** Tools of the currently connected servers, for the tool catalog. */
+  connectedTools(): readonly {
+    readonly serverId: string;
+    readonly serverName: string;
+    readonly name: string;
+    readonly description: string;
+  }[] {
+    return this.#servers.flatMap((server) => {
+      const connection = this.#connections.get(server.id);
+      if (connection?.state !== "connected") return [];
+      return connection.tools.map((tool) => ({
+        serverId: server.id,
+        serverName: server.name,
+        name: tool.name,
+        description: tool.description ?? "",
+      }));
+    });
+  }
+
   /** A port over currently connected servers, or undefined when none are connected. */
   port(): McpToolPort | undefined {
     const connected = [...this.#connections.values()].some(

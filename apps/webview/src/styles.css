@@ -962,6 +962,32 @@ select {
 .changes-kind.kind-delete {
   color: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c);
 }
+.changes-kind.kind-rename {
+  color: var(--vscode-gitDecoration-renamedResourceForeground, #73c991);
+}
+.changes-commands,
+.changes-roots {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nexa-border);
+}
+.changes-section-title {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+.changes-root-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.changes-root {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0;
+}
 .changes-path {
   flex: 1 1 auto;
   min-width: 0;

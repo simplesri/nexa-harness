@@ -65,4 +65,18 @@ describe("composeSystemPrompt", () => {
     expect(toggledOff).not.toContain("Agent policy.");
     expect(toggledOff).not.toContain("Use the browser.");
   });
+
+  it("appends the active authored version after the sources, unrendered", () => {
+    const prompt = composeSystemPrompt(sources, [], {
+      mode: "ask",
+      platform: "linux",
+      workspaceRoot: undefined,
+      browserTools: false,
+      customPrompt: "  Prefer {{tabs}} over spaces.  ",
+    });
+    const persona = prompt.indexOf("You are Nexa");
+    const custom = prompt.indexOf("Prefer {{tabs}} over spaces.");
+    expect(custom).toBeGreaterThan(persona);
+    expect(prompt).toContain("Shell: /bin/sh.\n\nPrefer {{tabs}}");
+  });
 });

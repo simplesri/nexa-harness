@@ -1,7 +1,9 @@
 import { createContext, useContext, useState } from "react";
 import type {
+  CommandChange,
   ReviewFile,
   ReviewHunk,
+  ReviewRootInfo,
   ReviewState,
 } from "@nexa-harness/runtime/protocol";
 import { send } from "./bridge.js";
@@ -73,7 +75,9 @@ export function ChangesPanel({
       <div className="changes-toolbar">
         <span className="changes-summary" role="status">
           {pending === 0
-            ? "No agent changes are awaiting review."
+            ? (state?.commandChanges?.length ?? 0) > 0
+              ? "No agent edits are awaiting review."
+              : "No agent changes are awaiting review."
             : `${pending} change${pending === 1 ? "" : "s"} in ${files.length} file${files.length === 1 ? "" : "s"}`}
         </span>
         <div className="changes-actions">
@@ -167,6 +171,146 @@ export function ChangesPanel({
                 : undefined
             }
           />
+        ))}
+      </ul>
+      <CommandChanges changes={state?.commandChanges ?? []} />
+      <ReviewRoots roots={state?.roots ?? []} />
+    </section>
+  );
+}
+
+const COMMAND_KIND_MARKS: Readonly<Record<CommandChange["kind"], string>> = {
+  ...KIND_MARKS,
+  rename: "R",
+};
+const COMMAND_KIND_LABELS: Readonly<Record<CommandChange["kind"], string>> = {
+  ...KIND_LABELS,
+  rename: "Renamed",
+};
+
+/** Files agent commands changed, observed through git in each reviewed folder. */
+function CommandChanges({
+  changes,
+}: {
+  readonly changes: readonly CommandChange[];
+}) {
+  if (changes.length === 0) return null;
+  const multiRoot = new Set(changes.map(({ root }) => root)).size > 1;
+  return (
+    <section className="changes-commands" aria-label="Changes made by commands">
+      <h3 className="changes-section-title">
+        Changed by commands ({changes.length})
+      </h3>
+      <p className="field-hint">
+        Undo restores the file from its last commit, so it also discards any
+        edit that was not committed before the command ran.
+      </p>
+      <ul className="changes-files">
+        {changes.map((change) => (
+          <li
+            key={`${change.root}\u0000${change.path}`}
+            className={`changes-file kind-${change.kind === "rename" ? "modify" : change.kind}`}
+          >
+            <div className="changes-file-header">
+              <span
+                className={`changes-kind kind-${change.kind}`}
+                title={COMMAND_KIND_LABELS[change.kind]}
+                aria-label={COMMAND_KIND_LABELS[change.kind]}
+              >
+                {COMMAND_KIND_MARKS[change.kind]}
+              </span>
+              <button
+                type="button"
+                className="changes-path"
+                title={`Open ${change.path}`}
+                disabled={change.kind === "delete"}
+                onClick={() =>
+                  send({
+                    type: "review.command.open",
+                    root: change.root,
+                    path: change.path,
+                  })
+                }
+              >
+                {multiRoot ? `${change.root}: ` : ""}
+                {change.path}
+              </button>
+              <span className="changes-stats">
+                <span className="stat-added">+{change.additions}</span>{" "}
+                <span className="stat-removed">−{change.deletions}</span>
+              </span>
+            </div>
+            <div className="changes-file-actions">
+              <button
+                type="button"
+                className="text-button keep-text"
+                onClick={() =>
+                  send({
+                    type: "review.command.decide",
+                    root: change.root,
+                    path: change.path,
+                    decision: "keep",
+                  })
+                }
+              >
+                Keep
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() =>
+                  send({
+                    type: "review.command.decide",
+                    root: change.root,
+                    path: change.path,
+                    decision: "undo",
+                  })
+                }
+              >
+                Undo…
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Folders whose command changes are reviewed; adding one grants no permission. */
+function ReviewRoots({ roots }: { readonly roots: readonly ReviewRootInfo[] }) {
+  return (
+    <section className="changes-roots" aria-label="Folders under review">
+      <div className="changes-toolbar">
+        <h3 className="changes-section-title">Folders under review</h3>
+        <button
+          type="button"
+          className="icon-text-button"
+          title="Also show changes agent commands make in another folder"
+          onClick={() => send({ type: "review.root.add" })}
+        >
+          + Folder to review
+        </button>
+      </div>
+      <ul className="changes-root-list">
+        {roots.map((root) => (
+          <li key={root.name} className="changes-root">
+            <span>{root.name}</span>
+            {root.kind === "external" ? (
+              <button
+                type="button"
+                className="text-button"
+                aria-label={`Stop reviewing ${root.name}`}
+                onClick={() =>
+                  send({ type: "review.root.remove", root: root.name })
+                }
+              >
+                Remove
+              </button>
+            ) : (
+              <span className="field-hint">workspace</span>
+            )}
+          </li>
         ))}
       </ul>
     </section>

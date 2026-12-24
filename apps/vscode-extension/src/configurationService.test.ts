@@ -32,6 +32,10 @@ const context = {
 } as ExtensionContext;
 const logger = { log: vi.fn() } as Pick<Logger, "log"> as Logger;
 
+// Each `service()` re-imports the configuration module graph after
+// `vi.resetModules()`, which is slow when the whole suite runs in parallel.
+vi.setConfig({ testTimeout: 20_000 });
+
 async function put(path: string, value: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, value);

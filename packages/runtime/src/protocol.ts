@@ -272,6 +272,31 @@ export const reviewOutcomeSchema = z
   .strict();
 export type ReviewOutcome = z.infer<typeof reviewOutcomeSchema>;
 
+export const MAX_REVIEW_ROOTS = 20;
+const reviewRootNameSchema = z.string().min(1).max(200);
+
+/** A folder the review covers, by its unique display name; paths stay on the host. */
+export const reviewRootSchema = z
+  .object({
+    name: reviewRootNameSchema,
+    kind: z.enum(["workspace", "external"]),
+  })
+  .strict();
+export type ReviewRootInfo = z.infer<typeof reviewRootSchema>;
+
+/** A file an agent command changed, observed through git in one review root. */
+export const commandChangeSchema = z
+  .object({
+    root: reviewRootNameSchema,
+    path: reviewPathSchema,
+    kind: z.enum(["create", "modify", "delete", "rename"]),
+    additions: z.number().int().nonnegative(),
+    deletions: z.number().int().nonnegative(),
+    previousPath: reviewPathSchema.optional(),
+  })
+  .strict();
+export type CommandChange = z.infer<typeof commandChangeSchema>;
+
 export const reviewStateSchema = z
   .object({
     type: z.literal("review.state"),
@@ -288,6 +313,12 @@ export const reviewStateSchema = z
     outcome: reviewOutcomeSchema.optional(),
     /** Asks views to switch to the Changes tab (status bar or command). */
     reveal: z.boolean().optional(),
+    /** Folders watched for changes made by agent commands. */
+    roots: z.array(reviewRootSchema).max(MAX_REVIEW_ROOTS).optional(),
+    commandChanges: z
+      .array(commandChangeSchema)
+      .max(MAX_REVIEW_FILES)
+      .optional(),
   })
   .strict();
 export type ReviewState = z.infer<typeof reviewStateSchema>;
@@ -704,6 +735,29 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("review.view.select"),
       view: z.enum(REVIEW_VIEWS),
+    })
+    .strict(),
+  /** Opens the host folder picker; the webview never supplies a path. */
+  z.object({ type: z.literal("review.root.add") }).strict(),
+  z
+    .object({
+      type: z.literal("review.root.remove"),
+      root: reviewRootNameSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review.command.decide"),
+      root: reviewRootNameSchema,
+      path: reviewPathSchema,
+      decision: z.enum(REVIEW_DECISIONS),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("review.command.open"),
+      root: reviewRootNameSchema,
+      path: reviewPathSchema,
     })
     .strict(),
 ]);

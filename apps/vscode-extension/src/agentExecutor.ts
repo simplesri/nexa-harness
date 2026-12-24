@@ -33,6 +33,12 @@ export interface PendingApprovalContext {
   readonly command?: string;
 }
 
+/** Per-tool catalog outcome for one call: blocked, or an optional stricter decision. */
+export interface ToolRule {
+  readonly disabled: boolean;
+  readonly decision?: PermissionDecision;
+}
+
 export interface AgentPermissionState {
   /** Current user preset; the stricter of this and the turn snapshot applies. */
   readonly preset: () => PermissionPreset;
@@ -73,6 +79,11 @@ export interface MemoryToolPort {
 export interface AgentExecutorPorts {
   readonly runId: string;
   readonly workspace: AgentWorkspace;
+  /**
+   * The user's tool catalog, read live per call. It can only narrow the
+   * preset's decision or block a tool; it never widens access.
+   */
+  readonly toolRule?: (names: readonly string[]) => Promise<ToolRule>;
   /** Writes an approved change; the host routes it through change review. Defaults to a direct write. */
   readonly applyChange?: (change: StagedChange) => Promise<void>;
   readonly turnPreset: PermissionPreset;
@@ -135,12 +146,21 @@ export class AgentToolHost implements AgentToolExecutor {
   ): Promise<AgentToolOutcome> {
     const target = targetOf(call);
     const confirmRequested = call.args["confirm"] === true;
-    const decision = decidePermission(
+    const rule = (await this.#ports.toolRule?.(catalogNames(call))) ?? {
+      disabled: false,
+    };
+    const presetDecision = decidePermission(
       this.#effectivePolicy(),
       call.operation,
       this.#ports.permissions.grants,
       confirmRequested,
     );
+    const decision = rule.disabled
+      ? "deny"
+      : stricterDecision(presetDecision, rule.decision);
+    // A tool the catalog sets to "Ask" asks every time, so a chat grant would be inert.
+    const grantable = (allowed: boolean): boolean =>
+      allowed && rule.decision !== "ask";
     const operation = this.#ports.instrumentation.start({
       family: "tool.call",
       source: "extension.tools",
@@ -185,14 +205,19 @@ export class AgentToolHost implements AgentToolExecutor {
     };
 
     if (decision === "deny") {
+      const byCatalog = presetDecision !== "deny";
       return finish(
         "denied",
         "deny",
         {
           status: "denied",
-          content: `The "${this.#denyingPreset(call.operation)}" permission preset does not allow ${call.operation} operations.`,
+          content: byCatalog
+            ? "The user's tool catalog blocks this tool. Do not retry it; if it is needed, ask the user to change it with “Nexa: Manage Tool Catalog”."
+            : `The "${this.#denyingPreset(call.operation)}" permission preset does not allow ${call.operation} operations.`,
         },
-        "Blocked by the current permission preset.",
+        byCatalog
+          ? "Blocked by your tool catalog."
+          : "Blocked by the current permission preset.",
       );
     }
 
@@ -203,7 +228,7 @@ export class AgentToolHost implements AgentToolExecutor {
           decision,
           {},
           activity,
-          !confirmRequested,
+          grantable(!confirmRequested),
           signal,
         );
         if (!isApproved(approved))
@@ -230,7 +255,7 @@ export class AgentToolHost implements AgentToolExecutor {
           decision,
           { command },
           activity,
-          !confirmRequested,
+          grantable(!confirmRequested),
           signal,
         );
         if (!isApproved(approved))
@@ -268,7 +293,7 @@ export class AgentToolHost implements AgentToolExecutor {
           decision,
           { command: target },
           activity,
-          !confirmRequested,
+          grantable(!confirmRequested),
           signal,
         );
         if (!isApproved(approved))
@@ -302,7 +327,7 @@ export class AgentToolHost implements AgentToolExecutor {
           decision,
           { command: target },
           activity,
-          !confirmRequested,
+          grantable(!confirmRequested),
           signal,
         );
         if (!isApproved(approved))
@@ -332,7 +357,7 @@ export class AgentToolHost implements AgentToolExecutor {
         decision,
         { change },
         activity,
-        !confirmRequested && isGrantableOperation(call.operation),
+        grantable(!confirmRequested && isGrantableOperation(call.operation)),
         signal,
       );
       if (!isApproved(approved))
@@ -606,6 +631,29 @@ function isApproved(outcome: ApprovalOutcome | "allow"): boolean {
     outcome === "approve-session" ||
     outcome === "allow"
   );
+}
+
+const DECISION_RANK: Readonly<Record<PermissionDecision, number>> = {
+  allow: 0,
+  ask: 1,
+  deny: 2,
+};
+
+/** The stricter of a decision and an optional override; never the more permissive one. */
+export function stricterDecision(
+  base: PermissionDecision,
+  override: PermissionDecision | undefined,
+): PermissionDecision {
+  return override !== undefined && DECISION_RANK[override] > DECISION_RANK[base]
+    ? override
+    : base;
+}
+
+/** Catalog names for a call: the tool, plus `server/tool` for an MCP call. */
+export function catalogNames(call: ValidatedToolCall): readonly string[] {
+  return call.name === "mcp_call_tool"
+    ? [call.name, `${String(call.args["server"])}/${String(call.args["tool"])}`]
+    : [call.name];
 }
 
 function targetOf(call: ValidatedToolCall): string {

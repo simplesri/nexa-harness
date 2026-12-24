@@ -353,7 +353,8 @@ export function App({ initialScreen }: AppProps) {
 
   const liveReasoning =
     run === undefined ? "" : (reasoning.byRun[run.id] ?? "");
-  const reviewPending = pendingCount(review);
+  const reviewPending =
+    pendingCount(review) + (review?.commandChanges?.length ?? 0);
   const pathsInReview = useMemo(() => reviewPaths(review), [review]);
 
   useEffect(() => {

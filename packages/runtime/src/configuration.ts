@@ -45,11 +45,15 @@ export type ReviewMode = (typeof REVIEW_MODES)[number];
 /** Editor presentation for pending changes; the Changes tab is always available. */
 export const REVIEW_VIEWS = ["inline", "side-by-side"] as const;
 export type ReviewView = (typeof REVIEW_VIEWS)[number];
+/** Colours of the in-editor review highlights; `theme` follows the colour theme. */
+export const REVIEW_HIGHLIGHTS = ["theme", "amber", "azure", "paper"] as const;
+export type ReviewHighlight = (typeof REVIEW_HIGHLIGHTS)[number];
 
 const reviewConfigSchema = z
   .object({
     mode: z.enum(REVIEW_MODES).optional(),
     view: z.enum(REVIEW_VIEWS).optional(),
+    highlight: z.enum(REVIEW_HIGHLIGHTS).optional(),
     /** Opens the first change in the editor when the agent stages a file. */
     revealOnChange: z.boolean().optional(),
   })
@@ -346,6 +350,7 @@ export function providerDefaultBaseUrl(provider: ProviderConfig): string {
 export interface EffectiveReviewSettings {
   readonly mode: ReviewMode;
   readonly view: ReviewView;
+  readonly highlight: ReviewHighlight;
   readonly revealOnChange: boolean;
 }
 
@@ -417,6 +422,8 @@ export function resolveAgentSettings(
   const review: EffectiveReviewSettings = {
     mode: user?.review?.mode ?? publisher?.review?.mode ?? "review",
     view: user?.review?.view ?? publisher?.review?.view ?? "inline",
+    highlight:
+      user?.review?.highlight ?? publisher?.review?.highlight ?? "theme",
     revealOnChange:
       user?.review?.revealOnChange ?? publisher?.review?.revealOnChange ?? true,
   };

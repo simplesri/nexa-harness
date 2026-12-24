@@ -4,6 +4,7 @@ import type {
   EffectiveReviewSettings,
   ReviewDecision,
   ReviewFile,
+  ReviewHighlight,
   ReviewOutcome,
   ReviewState,
   ReviewView,
@@ -42,8 +43,55 @@ import {
   type StagedFile,
 } from "./reviewModel.js";
 import { ReviewService, type DecisionOutcome } from "./reviewService.js";
+import { REVIEW_HIGHLIGHT_PALETTES } from "./highlightStyle.js";
 
 export const ORIGINAL_SCHEME = "nexa-original";
+
+interface ReviewDecorations {
+  readonly added: TextEditorDecorationType;
+  readonly removed: TextEditorDecorationType;
+  readonly current: TextEditorDecorationType;
+}
+
+function createDecorations(highlight: ReviewHighlight): ReviewDecorations {
+  const palette = REVIEW_HIGHLIGHT_PALETTES[highlight];
+  const strong = highlight === "paper";
+  return {
+    added: window.createTextEditorDecorationType({
+      isWholeLine: true,
+      backgroundColor:
+        palette.added?.background ??
+        new ThemeColor("diffEditor.insertedLineBackground"),
+      overviewRulerColor:
+        palette.added?.ruler ??
+        new ThemeColor("editorOverviewRuler.addedForeground"),
+    }),
+    removed: window.createTextEditorDecorationType({
+      isWholeLine: true,
+      borderWidth: strong ? "3px 0 0 0" : "2px 0 0 0",
+      borderStyle: "solid",
+      borderColor:
+        palette.removed?.border ??
+        new ThemeColor("editorGutter.deletedBackground"),
+      overviewRulerColor:
+        palette.removed?.ruler ??
+        new ThemeColor("editorOverviewRuler.deletedForeground"),
+    }),
+    current: window.createTextEditorDecorationType({
+      isWholeLine: true,
+      borderWidth: strong ? "0 0 0 5px" : "0 0 0 3px",
+      borderStyle: "solid",
+      borderColor:
+        palette.current?.border ?? new ThemeColor("editorWarning.foreground"),
+    }),
+  };
+}
+
+function disposeDecorations(decorations: ReviewDecorations): void {
+  decorations.added.dispose();
+  decorations.removed.dispose();
+  decorations.current.dispose();
+}
 /** Total diff rows sent to the webview; beyond this, hunks are listed without their rows. */
 const MAX_STATE_ROWS = 6_000;
 const CHECKPOINT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -75,11 +123,8 @@ export class ReviewController implements Disposable {
   readonly #statusBar: StatusBarItem;
   readonly #lensChanged = new EventEmitter<void>();
   readonly #originalChanged = new EventEmitter<Uri>();
-  readonly #decorations: {
-    readonly added: TextEditorDecorationType;
-    readonly removed: TextEditorDecorationType;
-    readonly current: TextEditorDecorationType;
-  };
+  #decorations: ReviewDecorations;
+  #highlight: ReviewHighlight;
   #cursor: Cursor | undefined;
   #outcome: ReviewOutcome | undefined;
   #disposed = false;
@@ -108,37 +153,12 @@ export class ReviewController implements Disposable {
     );
     this.#statusBar.name = "Nexa change review";
     this.#statusBar.command = "nexa.review.show";
-    this.#decorations = {
-      added: window.createTextEditorDecorationType({
-        isWholeLine: true,
-        backgroundColor: new ThemeColor("diffEditor.insertedLineBackground"),
-        overviewRulerColor: new ThemeColor(
-          "editorOverviewRuler.addedForeground",
-        ),
-      }),
-      removed: window.createTextEditorDecorationType({
-        isWholeLine: true,
-        borderWidth: "2px 0 0 0",
-        borderStyle: "solid",
-        borderColor: new ThemeColor("editorGutter.deletedBackground"),
-        overviewRulerColor: new ThemeColor(
-          "editorOverviewRuler.deletedForeground",
-        ),
-      }),
-      current: window.createTextEditorDecorationType({
-        isWholeLine: true,
-        borderWidth: "0 0 0 3px",
-        borderStyle: "solid",
-        borderColor: new ThemeColor("editorWarning.foreground"),
-      }),
-    };
+    this.#highlight = options.settings().highlight;
+    this.#decorations = createDecorations(this.#highlight);
     this.#disposables.push(
       this.#statusBar,
       this.#lensChanged,
       this.#originalChanged,
-      this.#decorations.added,
-      this.#decorations.removed,
-      this.#decorations.current,
       workspace.registerTextDocumentContentProvider(ORIGINAL_SCHEME, {
         onDidChange: this.#originalChanged.event,
         provideTextDocumentContent: (uri) =>
@@ -404,7 +424,13 @@ export class ReviewController implements Disposable {
     this.#disposed = true;
     void this.#service?.release();
     void commands.executeCommand("setContext", "nexa.reviewing", false);
+    disposeDecorations(this.#decorations);
     for (const disposable of this.#disposables.splice(0)) disposable.dispose();
+  }
+
+  /** Re-applies the highlight colours after the user picks a new palette. */
+  refreshHighlight(): void {
+    if (!this.#disposed) this.#decorateAll();
   }
 
   #requireService(): ReviewService {
@@ -530,6 +556,12 @@ export class ReviewController implements Disposable {
   }
 
   #decorateAll(): void {
+    const highlight = this.#options.settings().highlight;
+    if (highlight !== this.#highlight) {
+      disposeDecorations(this.#decorations);
+      this.#highlight = highlight;
+      this.#decorations = createDecorations(highlight);
+    }
     for (const editor of window.visibleTextEditors) this.#decorate(editor);
   }
 

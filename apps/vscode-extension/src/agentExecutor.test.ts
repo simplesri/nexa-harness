@@ -33,6 +33,7 @@ function harness(
   preset: PermissionPreset = "ask-tools",
   scripts?: ScriptToolPort,
   skill?: AgentExecutorPorts["skill"],
+  toolRule?: AgentExecutorPorts["toolRule"],
 ) {
   const activities: ToolActivity[] = [];
   const audits: StoredRunEvent[] = [];
@@ -77,6 +78,7 @@ function harness(
     runCommand,
     ...(scripts ? { scripts } : {}),
     ...(skill ? { skill } : {}),
+    ...(toolRule ? { toolRule } : {}),
     logger,
     instrumentation,
   });
@@ -218,6 +220,32 @@ describe("AgentToolHost", () => {
     const h = harness("auto-edit");
     h.setPreset("read-only");
     expect((await h.host.execute(edit, signal)).status).toBe("denied");
+  });
+
+  it("lets the tool catalog block a tool or force a fresh approval, never widen", async () => {
+    const blocked = harness("unrestricted", undefined, undefined, async () => ({
+      disabled: true,
+    }));
+    expect((await blocked.host.execute(edit, signal)).status).toBe("denied");
+    expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("hello\n");
+
+    const asking = harness("unrestricted", undefined, undefined, async () => ({
+      disabled: false,
+      decision: "ask",
+    }));
+    const pending = asking.host.execute(edit, signal);
+    await vi.waitFor(() =>
+      expect(asking.activities.at(-1)?.status).toBe("awaiting-approval"),
+    );
+    expect(asking.activities.at(-1)?.approval?.canGrantSession).toBe(false);
+    asking.approvals.respond(asking.activities.at(-1)!.approval!.id, "approve");
+    expect((await pending).status).toBe("succeeded");
+
+    const widening = harness("read-only", undefined, undefined, async () => ({
+      disabled: false,
+      decision: "allow",
+    }));
+    expect((await widening.host.execute(edit, signal)).status).toBe("denied");
   });
 
   it("expires a pending approval when the run is cancelled", async () => {

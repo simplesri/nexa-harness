@@ -4,10 +4,12 @@ import * as vscode from "vscode";
 import {
   PERMISSION_PRESET_DESCRIPTIONS,
   PERMISSION_PRESET_LABELS,
+  REVIEW_HIGHLIGHTS,
   SESSION_ONLY_PRESETS,
   type MemoryScope,
 } from "@nexa-harness/runtime";
 import type { ChatHost } from "./chatHost.js";
+import { REVIEW_HIGHLIGHT_PALETTES } from "./review/highlightStyle.js";
 import {
   applyConfigBundle,
   collectUserZone,
@@ -16,6 +18,10 @@ import {
 } from "./configBundle.js";
 import type { ConfigurationService } from "./configurationService.js";
 import type { Logger } from "./logging.js";
+import { registerMemoryBootstrapCommands } from "./memoryBootstrapCommands.js";
+import { registerSupervisorCommands } from "./supervisorCommands.js";
+import { registerPromptVersionCommands } from "./promptVersionCommands.js";
+import { registerToolCatalogCommand } from "./toolCatalogCommand.js";
 
 type Register = (
   command: string,
@@ -272,7 +278,10 @@ export function registerPaletteCommands(
     await host.refreshConfigState();
   };
   register("nexa.manageResources", () => manageResources("all"));
-  register("nexa.editSystemPrompt", () => manageResources("prompts"));
+  registerPromptVersionCommands(register, host, () =>
+    manageResources("prompts"),
+  );
+  registerToolCatalogCommand(register, host);
 
   register("nexa.manageMcpServers", async () => {
     if (!(await ready())) return;
@@ -302,7 +311,7 @@ export function registerPaletteCommands(
     if (choice === "Show Extension Log") await deps.showExtensionLogs();
   });
 
-  register("nexa.manageToolPolicies", async () => {
+  register("nexa.selectPermissionPreset", async () => {
     const { current, available } = host.permissionChoices();
     const picked = await vscode.window.showQuickPick(
       available.map((preset) => ({
@@ -321,6 +330,25 @@ export function registerPaletteCommands(
     );
     if (picked === undefined || picked.preset === current) return;
     await host.selectPermissionPreset(picked.preset);
+  });
+
+  register("nexa.addReviewRoot", () => host.addReviewRoot());
+  register("nexa.styleReviewWidget", async () => {
+    if (!(await ready())) return;
+    const current = configuration.snapshot.settings.agent.review.highlight;
+    const picked = await vscode.window.showQuickPick(
+      REVIEW_HIGHLIGHTS.map((highlight) => ({
+        label: `${highlight === current ? "$(check) " : ""}${REVIEW_HIGHLIGHT_PALETTES[highlight].label}`,
+        detail: REVIEW_HIGHLIGHT_PALETTES[highlight].detail,
+        highlight,
+      })),
+      {
+        title: "Nexa: Review Highlight Style",
+        placeHolder: "Choose how pending agent changes are highlighted",
+      },
+    );
+    if (picked === undefined || picked.highlight === current) return;
+    await host.setReviewHighlight(picked.highlight);
   });
 
   register("nexa.exportConfiguration", async () => {
@@ -398,6 +426,8 @@ export function registerPaletteCommands(
   });
 
   registerMemoryCommands(register, deps, openText);
+  registerMemoryBootstrapCommands(register, host, logger);
+  registerSupervisorCommands(register, host, logger, openText);
 }
 
 function registerMemoryCommands(

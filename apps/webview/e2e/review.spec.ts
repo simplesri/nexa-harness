@@ -137,3 +137,110 @@ test("Changes tab reviews agent edits and sends host-validated decisions", async
     "No agent changes are awaiting review.",
   );
 });
+
+test("Changes tab lists command changes and reviewed folders without exposing paths", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const messages: unknown[] = [];
+    Object.defineProperty(window, "__nexaMessages", { value: messages });
+    Object.defineProperty(window, "acquireVsCodeApi", {
+      value: () => ({
+        postMessage: (message: unknown) => messages.push(message),
+      }),
+    });
+  });
+  await page.goto("/");
+  const dispatch = (data: unknown) =>
+    page.evaluate(
+      (payload) =>
+        window.dispatchEvent(new MessageEvent("message", { data: payload })),
+      data,
+    );
+  await dispatch({
+    type: "state.snapshot",
+    protocolVersion: 1,
+    sessionId: "s",
+    sequence: 0,
+    draft: "",
+    messages: [],
+    mode: "agent",
+  });
+  await dispatch({
+    type: "review.state",
+    view: "inline",
+    mode: "review",
+    available: true,
+    files: [],
+    roots: [
+      { name: "app", kind: "workspace" },
+      { name: "shared-lib", kind: "external" },
+    ],
+    commandChanges: [
+      {
+        root: "app",
+        path: "dist/out.js",
+        kind: "create",
+        additions: 3,
+        deletions: 0,
+      },
+      {
+        root: "shared-lib",
+        path: "src/index.ts",
+        kind: "modify",
+        additions: 1,
+        deletions: 2,
+      },
+    ],
+  });
+  // Command changes alone surface the tab with their count.
+  const tab = page.getByRole("button", { name: /^Changes/u });
+  await expect(tab).toContainText("2");
+  await tab.click();
+
+  const commands = page.getByRole("region", {
+    name: "Changes made by commands",
+  });
+  await expect(commands).toContainText("shared-lib: src/index.ts");
+  const lib = commands
+    .getByRole("listitem")
+    .filter({ hasText: "src/index.ts" });
+  await lib.getByRole("button", { name: "Keep" }).click();
+  await lib.getByRole("button", { name: "Undo…" }).click();
+  await lib.getByRole("button", { name: /src\/index\.ts/u }).click();
+
+  const folders = page.getByRole("region", { name: "Folders under review" });
+  await expect(folders.getByText("workspace")).toBeVisible();
+  await expect(
+    folders.getByRole("button", { name: "Stop reviewing app" }),
+  ).toHaveCount(0);
+  await folders
+    .getByRole("button", { name: "Stop reviewing shared-lib" })
+    .click();
+  await folders.getByRole("button", { name: "+ Folder to review" }).click();
+
+  const posted = await page.evaluate(
+    () =>
+      (window as Window & { __nexaMessages?: Record<string, unknown>[] })
+        .__nexaMessages ?? [],
+  );
+  expect(posted).toEqual(
+    expect.arrayContaining([
+      {
+        type: "review.command.decide",
+        root: "shared-lib",
+        path: "src/index.ts",
+        decision: "keep",
+      },
+      {
+        type: "review.command.decide",
+        root: "shared-lib",
+        path: "src/index.ts",
+        decision: "undo",
+      },
+      { type: "review.command.open", root: "shared-lib", path: "src/index.ts" },
+      { type: "review.root.remove", root: "shared-lib" },
+      { type: "review.root.add" },
+    ]),
+  );
+});

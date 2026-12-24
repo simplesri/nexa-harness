@@ -1,14 +1,4 @@
-import { randomUUID } from "node:crypto";
-import {
-  cp,
-  lstat,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as vscode from "vscode";
@@ -39,6 +29,7 @@ import {
   type PublisherConfig,
   type RecommendedModel,
   type RecommendedModels,
+  type ReviewHighlight,
   type ReviewView,
   type ResourceSettingGroup,
   type Theme,
@@ -56,6 +47,7 @@ import {
   readZoneVoice,
   type LoadedPrompts,
 } from "./configFolderLoader.js";
+import { atomicWrite } from "./atomicFile.js";
 import { type Logger } from "./logging.js";
 
 export const APP_NAMESPACE = "nexa-harness";
@@ -334,6 +326,20 @@ export class ConfigurationService {
       return {
         ...userSettings,
         agent: { ...agent, review: { ...agent?.review, view } },
+      };
+    });
+  }
+
+  /** Remembers the review highlight colours chosen from the Command Palette. */
+  async saveReviewHighlight(
+    highlight: ReviewHighlight,
+  ): Promise<ConfigSnapshot> {
+    return this.#updateSettings(({ settings, userSettings }) => {
+      if (settings.agent.review.highlight === highlight) return userSettings;
+      const agent = userSettings.agent;
+      return {
+        ...userSettings,
+        agent: { ...agent, review: { ...agent?.review, highlight } },
       };
     });
   }
@@ -1070,18 +1076,6 @@ async function isLink(path: string): Promise<boolean> {
 function requireId(id: string | undefined): string {
   if (id === undefined) throw new Error("Choose an entry to edit.");
   return id;
-}
-
-async function atomicWrite(path: string, contents: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temporaryPath = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporaryPath, contents, { encoding: "utf8", flag: "wx" });
-    await rename(temporaryPath, path);
-  } catch (error) {
-    await rm(temporaryPath, { force: true });
-    throw error;
-  }
 }
 
 function parseModelList(value: unknown): readonly string[] {

@@ -331,14 +331,22 @@ describe("agent and attachment settings", () => {
     expect(resolveAgentSettings(undefined, undefined).review).toEqual({
       mode: "review",
       view: "inline",
+      highlight: "theme",
       revealOnChange: true,
     });
     expect(
       resolveAgentSettings(
         { review: { mode: "auto-keep", view: "side-by-side" } },
-        { review: { mode: "review", revealOnChange: false } },
+        {
+          review: { mode: "review", revealOnChange: false, highlight: "paper" },
+        },
       ).review,
-    ).toEqual({ mode: "review", view: "side-by-side", revealOnChange: false });
+    ).toEqual({
+      mode: "review",
+      view: "side-by-side",
+      highlight: "paper",
+      revealOnChange: false,
+    });
   });
 
   it("defaults to 6 files and 10 MB with user overrides", () => {

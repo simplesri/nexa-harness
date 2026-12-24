@@ -12,6 +12,7 @@ import {
   type MemoryRecord,
   type MemorySnapshot,
 } from "@nexa-commons/sdk/memory";
+import type { BootstrapCandidate } from "@nexa-commons/sdk/memory/bootstrap";
 import {
   MAX_MEMORY_CONTENT_CHARS,
   MAX_MEMORY_VIEW_RECORDS,
@@ -26,6 +27,8 @@ import type { Logger } from "./logging.js";
 const RECALL_CONTEXT_TOKENS = 2_000;
 /** The project provider is rooted per project, so one fixed partition suffices. */
 const PROJECT_SCOPE_ID = "workspace";
+/** Source and origin of facts written by Project Memory Bootstrap. */
+export const BOOTSTRAP_ORIGIN = "bootstrap";
 
 /** Rejects content that looks like a credential; shared with NexaCommons. */
 export { looksLikeSecret };
@@ -190,6 +193,74 @@ export class MemoryService {
     if (provider === undefined) return 0;
     const removed = await provider.clear(scope, this.#scopeId(scope));
     await provider.flush();
+    return removed;
+  }
+
+  /** Project memory records, so a bootstrap run can skip facts already saved. */
+  async projectRecords(): Promise<readonly MemoryRecord[]> {
+    await this.#init();
+    return this.#provider("project").list("project", PROJECT_SCOPE_ID);
+  }
+
+  /** Saves validated bootstrap facts to project memory; secret-like text is skipped. */
+  async saveBootstrapFacts(
+    facts: readonly BootstrapCandidate[],
+    fingerprints: ReadonlyMap<string, string>,
+  ): Promise<number> {
+    await this.#init();
+    const provider = this.#provider("project");
+    const verifiedAt = new Date(this.#now()).toISOString();
+    let saved = 0;
+    for (const fact of facts) {
+      const content = fact.content.trim().slice(0, MAX_MEMORY_CONTENT_CHARS);
+      if (content.length === 0 || looksLikeSecret(content)) continue;
+      const fingerprint =
+        fact.sourcePath === undefined
+          ? undefined
+          : fingerprints.get(fact.sourcePath);
+      await provider.upsert({
+        scope: "project",
+        scopeId: PROJECT_SCOPE_ID,
+        content,
+        category: fact.category,
+        importance: fact.importance,
+        tags: fact.tags,
+        source: BOOTSTRAP_ORIGIN,
+        origin: BOOTSTRAP_ORIGIN,
+        memoryKind: fact.memoryKind,
+        evidence: fact.evidence,
+        verifiedAt,
+        ...(fact.sourcePath === undefined
+          ? {}
+          : { sourcePath: fact.sourcePath }),
+        ...(fact.sourceSection === undefined
+          ? {}
+          : { sourceSection: fact.sourceSection }),
+        ...(fingerprint === undefined
+          ? {}
+          : { sourceFingerprint: fingerprint }),
+      });
+      saved += 1;
+    }
+    await provider.flush();
+    this.#logger.log("info", "memory.bootstrap.saved", { count: saved });
+    return saved;
+  }
+
+  /** Deletes unpinned bootstrap facts; manual, agent and pinned records stay. */
+  async clearBootstrap(): Promise<number> {
+    await this.#init();
+    const provider = this.#provider("project");
+    let removed = 0;
+    for (const record of await provider.list("project", PROJECT_SCOPE_ID)) {
+      const fromBootstrap =
+        record.origin === BOOTSTRAP_ORIGIN ||
+        record.source === BOOTSTRAP_ORIGIN;
+      if (fromBootstrap && !record.pinned && (await provider.delete(record.id)))
+        removed += 1;
+    }
+    await provider.flush();
+    this.#logger.log("info", "memory.bootstrap.reset", { count: removed });
     return removed;
   }
 

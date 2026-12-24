@@ -16,12 +16,15 @@ export interface PromptContext {
   /** A connected MCP server exposes `browser_*` tools (Agent mode only). */
   readonly browserTools: boolean;
   readonly date?: Date;
+  /** The active "System Prompt Versions" text; appended verbatim after the sources. */
+  readonly customPrompt?: string;
 }
 
 /**
  * Composes the system prompt for one turn: the merged publisher/user prompt
  * sources whose condition holds and the user has not turned off, rendered in
- * order and joined by blank lines, then the code-owned mode profile. Pure, so
+ * order, then the user's active authored version, joined by blank lines, then
+ * the code-owned mode profile. Pure, so
  * the same inputs always give the same prompt and the provider cache keeps
  * hitting.
  */
@@ -51,13 +54,18 @@ export function composeSystemPrompt(
   const disabled = new Set(
     toggles.filter(({ enabled }) => !enabled).map(({ id }) => id),
   );
-  const body = sources
-    .filter(
-      (source) =>
-        source.kind === "persona" ||
-        (!disabled.has(source.id) && conditionHolds(source.enabled)),
-    )
-    .map((source) => renderPrompt(source.lines, source.join, variables).trim())
+  const body = [
+    ...sources
+      .filter(
+        (source) =>
+          source.kind === "persona" ||
+          (!disabled.has(source.id) && conditionHolds(source.enabled)),
+      )
+      .map((source) =>
+        renderPrompt(source.lines, source.join, variables).trim(),
+      ),
+    context.customPrompt?.trim() ?? "",
+  ]
     .filter((text) => text.length > 0)
     .join("\n\n");
   return buildProfilePrompt(body, context.mode);

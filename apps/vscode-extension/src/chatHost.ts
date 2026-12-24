@@ -55,6 +55,8 @@ import {
   type AttachmentRef,
   type EffectiveAttachmentSettings,
   type EffectiveReviewSettings,
+  type ReviewHighlight,
+  type ReviewState,
   MAX_TOOL_ACTIVITIES,
   runAgentLoop,
   type GrantableOperation,
@@ -82,7 +84,8 @@ import {
   publisherScriptsDir,
   readPublisherScriptFile,
 } from "./configurationService.js";
-import { pinnedScriptPort } from "./scriptRunner.js";
+import { pinnedScriptPort, type ScriptToolPort } from "./scriptRunner.js";
+import { CommandReview } from "./review/commandReview.js";
 import { ScriptToolbox } from "./scriptToolbox.js";
 import { SCRIPT_RELEASE_APP, scriptTrustAnchors } from "./scriptTrust.js";
 import { AgentWorkspace, type StagedChange } from "./agentTools.js";
@@ -91,6 +94,15 @@ import type { MemoryToolPort } from "./agentExecutor.js";
 import { McpManager } from "./mcpManager.js";
 import { composeSystemPrompt } from "./systemPrompt.js";
 import { MemoryService } from "./memoryService.js";
+import type { BootstrapTarget } from "./memoryBootstrap.js";
+import { Supervisor, supervisorDatabasePath } from "./supervisorAudit.js";
+import { PROMPT_VERSIONS_FILENAME, PromptVersions } from "./promptVersions.js";
+import {
+  mcpCatalogTools,
+  TOOL_POLICIES_FILENAME,
+  ToolCatalogStore,
+  type CatalogTool,
+} from "./toolCatalog.js";
 import { ApprovalBroker } from "./approvals.js";
 import { ReviewController } from "./review/reviewController.js";
 import {
@@ -144,6 +156,7 @@ const MAX_PROPOSALS = 50;
 const DEFAULT_REVIEW_SETTINGS: EffectiveReviewSettings = {
   mode: "review",
   view: "inline",
+  highlight: "theme",
   revealOnChange: true,
 };
 const MAX_DIAGNOSTIC_LINES = 200;
@@ -222,12 +235,17 @@ export class ChatHost implements WebviewViewProvider {
   /** Staged changes by approval id, so a diff still opens after the approval is answered. */
   readonly #proposals = new Map<string, StagedChange>();
   #review: ReviewController;
+  readonly #commandReview: CommandReview;
   readonly #reviewLogger: Logger;
   readonly #toolLogger: Logger;
   readonly #scripts: ScriptToolbox;
   readonly #mcp: McpManager;
   #memory: MemoryService;
+  #supervisor: Supervisor | undefined;
   readonly #memoryLogger: Logger;
+  readonly #supervisorLogger: Logger;
+  readonly #promptVersions: PromptVersions;
+  readonly #toolCatalog: ToolCatalogStore;
   #compacting: Promise<void> | undefined;
   #compactionController: AbortController | undefined;
   #activeTurn: ActiveTurn | undefined;
@@ -299,7 +317,16 @@ export class ChatHost implements WebviewViewProvider {
         void this.#broadcast({ type: "mcp.status", servers: [...servers] }),
     });
     this.#memoryLogger = logger.child("storage.memory");
+    this.#supervisorLogger = logger.child("harness.supervisor");
     this.#memory = this.#createMemory(projectScope);
+    this.#promptVersions = new PromptVersions(
+      join(configuration.roots.user, "prompts", PROMPT_VERSIONS_FILENAME),
+      this.#configurationLogger,
+    );
+    this.#toolCatalog = new ToolCatalogStore(
+      join(configuration.roots.user, "app-config", TOOL_POLICIES_FILENAME),
+      this.#toolLogger,
+    );
     context.subscriptions.push(
       workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, {
         provideTextDocumentContent: (uri) => {
@@ -314,6 +341,18 @@ export class ChatHost implements WebviewViewProvider {
     );
     this.#onProjectChanged = onProjectChanged;
     this.#projectScope = projectScope;
+    this.#commandReview = new CommandReview({
+      workspaceFolders: () => [
+        ...(this.#projectScope.root === undefined
+          ? []
+          : [this.#projectScope.root]),
+        ...(workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath),
+      ],
+      state: context.workspaceState,
+      enabled: () => workspace.isTrusted && this.#review.reviewing,
+      onChange: () => this.#publishReview(),
+      logger: this.#reviewLogger,
+    });
     this.#review = this.#createReview(projectScope.root);
     this.#store = this.#openStore(projectScope);
     this.#sessionId = this.#getOrCreateSession();
@@ -563,6 +602,8 @@ export class ChatHost implements WebviewViewProvider {
     const previousMemory = this.#memory;
     this.#memory = this.#createMemory(scope);
     void previousMemory.dispose();
+    void this.#supervisor?.dispose();
+    this.#supervisor = undefined;
     this.#sessionId = sessionId;
     this.#draft = "";
     this.#sequence = 0;
@@ -608,6 +649,7 @@ export class ChatHost implements WebviewViewProvider {
     this.#store.close();
     await this.#mcp.dispose();
     await this.#memory.dispose();
+    await this.#supervisor?.dispose();
   }
 
   /** Project memory lives in the trusted project's `.nexa\data`; user memory in global storage. */
@@ -636,20 +678,89 @@ export class ChatHost implements WebviewViewProvider {
           throw new Error("Configuration is not ready yet.");
         await this.#configuration.saveReviewView(view);
       },
-      publish: (state) => {
-        void this.#broadcast(state).catch(() => {
-          this.#reviewLogger.log("warn", "review.state.publish.failed");
-        });
-      },
+      publish: (state) => this.#publishReview(state),
     });
     void controller.recoverOrphans();
     return controller;
   }
 
+  /** Staged agent edits plus the review roots and command-observed changes. */
+  #reviewState(staged: ReviewState = this.#review.state()): ReviewState {
+    return {
+      ...staged,
+      roots: [...this.#commandReview.rootInfo()],
+      commandChanges: [...this.#commandReview.changes()],
+    };
+  }
+
+  #publishReview(staged?: ReviewState): void {
+    void this.#broadcast(this.#reviewState(staged)).catch(() => {
+      this.#reviewLogger.log("warn", "review.state.publish.failed");
+    });
+  }
+
+  /** "Add Folder to Review": a host folder picker, never a webview-supplied path. */
+  async addReviewRoot(): Promise<void> {
+    const picked = await window.showOpenDialog({
+      canSelectFolders: true,
+      canSelectFiles: false,
+      canSelectMany: false,
+      openLabel: "Review this folder too",
+      title: "Add a folder to Nexa's change review",
+    });
+    const folder = picked?.[0];
+    if (folder === undefined) return;
+    const added = await this.#commandReview.addRoot(folder.fsPath);
+    await (added === undefined
+      ? window.showInformationMessage(
+          "That folder is already reviewed, or the review already covers the maximum number of folders.",
+        )
+      : window.showInformationMessage(
+          `Nexa will show changes agent commands make in ${added.name} in the Changes tab. This grants no extra permission.`,
+        ));
+  }
+
+  async #decideCommandChange(
+    root: string,
+    path: string,
+    decision: "keep" | "undo",
+  ): Promise<void> {
+    if (!this.#commandReview.has(root, path)) return;
+    if (decision === "keep") {
+      this.#commandReview.keep(root, path);
+      return;
+    }
+    const confirmed = await window.showWarningMessage(
+      `Undo the command's change to ${path}?`,
+      {
+        modal: true,
+        detail:
+          "Nexa restores the file from the last commit (or removes a new file). Any uncommitted edit the file had before the command is lost too.",
+      },
+      "Undo change",
+    );
+    if (confirmed !== "Undo change") return;
+    if (!(await this.#commandReview.undo(root, path)))
+      void window.showErrorMessage(
+        "Nexa could not undo that change. The file was left as it is.",
+      );
+  }
+
+  async #openCommandChange(root: string, path: string): Promise<void> {
+    const absolute = this.#commandReview.absolutePath(root, path);
+    if (absolute === undefined) {
+      await window.showInformationMessage(
+        "That file no longer exists or is outside the reviewed folder.",
+      );
+      return;
+    }
+    await window.showTextDocument(Uri.file(absolute), { preview: true });
+  }
+
   /** Command entry points (status bar, CodeLens, keybindings). */
   async showReview(): Promise<void> {
     await commands.executeCommand("nexa.chatView.focus");
-    await this.#broadcast({ ...this.#review.state(), reveal: true });
+    await this.#broadcast({ ...this.#reviewState(), reveal: true });
   }
 
   async reviewDecideAll(decision: "keep" | "undo"): Promise<void> {
@@ -676,6 +787,13 @@ export class ChatHost implements WebviewViewProvider {
 
   async reviewNavigate(direction: "next" | "previous"): Promise<void> {
     await this.#review.navigate(direction);
+  }
+
+  /** Saves the review highlight colours and repaints open editors. */
+  async setReviewHighlight(highlight: ReviewHighlight): Promise<void> {
+    if (!this.#configReady) throw new Error("Configuration is not ready yet.");
+    await this.#configuration.saveReviewHighlight(highlight);
+    this.#review.refreshHighlight();
   }
 
   /** Keeps or undoes every pending hunk in one file (an argument path or the active editor). */
@@ -743,6 +861,113 @@ export class ChatHost implements WebviewViewProvider {
   /** Local memory for Command Palette actions; views are refreshed after changes. */
   get memory(): MemoryService {
     return this.#memory;
+  }
+
+  /** The conversation shown in the chat views. */
+  get currentSessionId(): string {
+    return this.#sessionId;
+  }
+
+  /** The project's Supervisor, opened on first use. */
+  async supervisor(): Promise<Supervisor> {
+    await this.#projectChange;
+    if (this.#supervisor !== undefined) return this.#supervisor;
+    const scope = this.#projectScope;
+    const store = this.#store;
+    this.#supervisor = new Supervisor({
+      databasePath: supervisorDatabasePath(
+        scope.databasePath,
+        scope.root !== undefined && workspace.isTrusted && store.persistent,
+      ),
+      workspaceId: scope.workspaceId,
+      extensionVersion: String(this.#context.extension.packageJSON.version),
+      logger: this.#supervisorLogger,
+      sessionIds: (limit) =>
+        store
+          .searchSessions(scope.workspaceId, { query: "", limit })
+          .items.map((session) => session.id),
+      runEvents: (sessionId) => store.listRunEvents(sessionId),
+      resolveRoute: async () => {
+        if (!this.#configReady) return "Nexa configuration is not ready yet.";
+        const settings = this.#configuration.snapshot.settings;
+        const apiKey = await this.#configuration.getApiKey(
+          settings.provider.id,
+        );
+        if (settings.provider.requiresApiKey && apiKey === undefined)
+          return `Set an API key for ${settings.provider.name} in Settings first.`;
+        return {
+          provider: settings.provider.id,
+          model: settings.modelId,
+          endpoint: settings.provider.baseUrl,
+          apiKey: apiKey ?? "",
+        };
+      },
+      isBusy: () =>
+        this.#activeTurn !== undefined ||
+        this.#turnStart !== undefined ||
+        this.#compacting !== undefined,
+    });
+    return this.#supervisor;
+  }
+
+  /** The bootstrap run-record folder of the trusted project, if any. */
+  async memoryBootstrapRunsDir(): Promise<string | undefined> {
+    await this.#projectChange;
+    if (
+      this.#projectScope.root === undefined ||
+      !workspace.isTrusted ||
+      !this.#memory.hasProjectScope
+    )
+      return undefined;
+    return join(dirname(this.#projectScope.databasePath), "memory-bootstrap");
+  }
+
+  /**
+   * What Project Memory Bootstrap scans and which model it calls: the trusted
+   * project root and the selected provider/model with its stored key.
+   */
+  async memoryBootstrapTarget(): Promise<
+    BootstrapTarget | { readonly error: string }
+  > {
+    const runsDir = await this.memoryBootstrapRunsDir();
+    const root = this.#projectScope.root;
+    if (runsDir === undefined || root === undefined)
+      return { error: "Project memory needs a trusted project folder." };
+    if (!this.#configReady)
+      return { error: "Nexa configuration is not ready yet." };
+    const settings = this.#configuration.snapshot.settings;
+    if (!settings.memory.enabled)
+      return { error: "Memory is turned off in Settings." };
+    const apiKey = await this.#configuration.getApiKey(settings.provider.id);
+    if (settings.provider.requiresApiKey && apiKey === undefined)
+      return {
+        error: `Set an API key for ${settings.provider.name} in Settings first.`,
+      };
+    return {
+      root,
+      runsDir,
+      route: {
+        provider: settings.provider.id,
+        model: settings.modelId,
+        endpoint: settings.provider.baseUrl,
+        apiKey: apiKey ?? "",
+      },
+    };
+  }
+
+  /** Authored system-prompt versions; the active one applies from the next turn. */
+  get promptVersions(): PromptVersions {
+    return this.#promptVersions;
+  }
+
+  /** The user's per-tool catalog; changes apply to the next tool call. */
+  get toolCatalog(): ToolCatalogStore {
+    return this.#toolCatalog;
+  }
+
+  /** Tools of connected MCP servers, named `serverId/toolName` for the catalog. */
+  catalogMcpTools(): readonly CatalogTool[] {
+    return mcpCatalogTools(this.#mcp.connectedTools());
   }
 
   /** Connection state of each configured MCP server (origin only, no credentials). */
@@ -844,7 +1069,7 @@ export class ChatHost implements WebviewViewProvider {
           await this.#sendStatus(webview);
           await this.#post(webview, this.#permissionStateEvent());
           await this.#post(webview, this.#attachmentsStateEvent());
-          await this.#post(webview, this.#review.state());
+          await this.#post(webview, this.#reviewState());
           await this.#publishConfigState();
           return;
         case "draft.update":
@@ -907,6 +1132,22 @@ export class ChatHost implements WebviewViewProvider {
           return;
         case "review.view.select":
           await this.#review.selectView(message.view);
+          break;
+        case "review.root.add":
+          await this.addReviewRoot();
+          break;
+        case "review.root.remove":
+          await this.#commandReview.removeRoot(message.root);
+          break;
+        case "review.command.decide":
+          await this.#decideCommandChange(
+            message.root,
+            message.path,
+            message.decision,
+          );
+          break;
+        case "review.command.open":
+          await this.#openCommandChange(message.root, message.path);
           return;
         case "agent.grants.revoke":
           await this.#resetGrants();
@@ -1164,6 +1405,9 @@ export class ChatHost implements WebviewViewProvider {
       return;
     }
     const attached = await this.#readAttachments(turnSettings.attachments);
+    const customPrompt = await this.#promptVersions
+      .activeText()
+      .catch(() => "");
     const systemPrompt = composeSystemPrompt(
       snapshot.prompts.sources,
       turnSettings.prompts,
@@ -1171,6 +1415,7 @@ export class ChatHost implements WebviewViewProvider {
         mode,
         platform: process.platform,
         workspaceRoot: this.#projectScope.root,
+        customPrompt,
         browserTools:
           mode === "agent" &&
           decidePermission(permissionPreset, "mcp", new Set()) !== "deny" &&
@@ -1463,6 +1708,9 @@ export class ChatHost implements WebviewViewProvider {
         const memory = settings.memory.enabled
           ? this.#liveMemoryPort()
           : undefined;
+        const disabledTools = await this.#toolCatalog
+          .disabledBuiltins()
+          .catch(() => new Set<string>());
         const conversation = model.startToolConversation?.(
           promptMessages,
           agentToolDefinitions({
@@ -1470,12 +1718,12 @@ export class ChatHost implements WebviewViewProvider {
             skills: pinnedSkills.length > 0,
             mcp: mcp !== undefined,
             memory: memory !== undefined,
-          }),
+          }).filter(({ name }) => !disabledTools.has(name)),
         );
         if (root === undefined || conversation === undefined)
           throw new Error("Agent mode is unavailable for this turn.");
         const agentWorkspace = new AgentWorkspace(root);
-        const scripts =
+        const pinnedScriptRun =
           pinnedScripts === undefined
             ? undefined
             : pinnedScriptPort({
@@ -1483,9 +1731,24 @@ export class ChatHost implements WebviewViewProvider {
                 current: () => this.#scripts.current,
                 workspace: agentWorkspace,
               });
+        const scripts: ScriptToolPort | undefined =
+          pinnedScriptRun === undefined
+            ? undefined
+            : {
+                search: (args) => pinnedScriptRun.search(args),
+                run: (scriptId, args, scriptSignal) =>
+                  this.#commandReview.observe(() =>
+                    pinnedScriptRun.run(scriptId, args, scriptSignal),
+                  ),
+              };
         agentHost = new AgentToolHost({
           runId: activeTurn.id,
           workspace: agentWorkspace,
+          // An unreadable catalog fails closed: every call asks.
+          toolRule: (names) =>
+            this.#toolCatalog
+              .rule(names)
+              .catch(() => ({ disabled: false, decision: "ask" as const })),
           applyChange: (change) =>
             this.#review.apply(change, () => agentWorkspace.apply(change)),
           turnPreset: activeTurn.permissionPreset,
@@ -1516,7 +1779,9 @@ export class ChatHost implements WebviewViewProvider {
           audit: (event) => this.#appendRunEventIfPossible(event),
           diagnostics: (path) => Promise.resolve(this.#formatDiagnostics(path)),
           runCommand: (command, commandSignal) =>
-            runShellCommand(command, { cwd: root, signal: commandSignal }),
+            this.#commandReview.observe(() =>
+              runShellCommand(command, { cwd: root, signal: commandSignal }),
+            ),
           ...(scripts === undefined ? {} : { scripts }),
           ...(mcp === undefined ? {} : { mcp }),
           ...(memory === undefined ? {} : { memory }),
@@ -2545,6 +2810,9 @@ export class ChatHost implements WebviewViewProvider {
         ]),
       ),
     );
+    const activeVersion = await this.#promptVersions
+      .active()
+      .catch(() => undefined);
     const text = JSON.stringify(
       {
         publisherVersion: snapshot.version,
@@ -2566,6 +2834,7 @@ export class ChatHost implements WebviewViewProvider {
               platform: process.platform,
               workspaceRoot: this.#projectScope.root,
               browserTools: this.#mcp.hasBrowserTools(),
+              customPrompt: activeVersion?.text ?? "",
             },
           );
           return {
@@ -2577,6 +2846,13 @@ export class ChatHost implements WebviewViewProvider {
                 condition,
               }),
             ),
+            activeVersion:
+              activeVersion === undefined
+                ? null
+                : {
+                    label: activeVersion.label,
+                    createdAt: activeVersion.createdAt,
+                  },
             agentCharacters: agentPrompt.length,
             agentSha256: createHash("sha256").update(agentPrompt).digest("hex"),
           };

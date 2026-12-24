@@ -193,7 +193,11 @@
       },
       {
         "command": "nexa.editSystemPrompt",
-        "title": "Nexa: System Prompts"
+        "title": "Nexa: System Prompt Versions"
+      },
+      {
+        "command": "nexa.saveSystemPromptVersion",
+        "title": "Nexa: Save System Prompt Version"
       },
       {
         "command": "nexa.manageMcpServers",
@@ -205,7 +209,35 @@
       },
       {
         "command": "nexa.manageToolPolicies",
-        "title": "Nexa: Manage Tool Permissions"
+        "title": "Nexa: Manage Tool Catalog"
+      },
+      {
+        "command": "nexa.selectPermissionPreset",
+        "title": "Nexa: Choose Agent Permissions"
+      },
+      {
+        "command": "nexa.styleReviewWidget",
+        "title": "Nexa: Use A High-Contrast Review Style"
+      },
+      {
+        "command": "nexa.addReviewRoot",
+        "title": "Nexa: Add Folder to Review"
+      },
+      {
+        "command": "nexa.supervisor.clear",
+        "title": "Nexa: Clear Supervisor Data"
+      },
+      {
+        "command": "nexa.supervisor.analyze",
+        "title": "Nexa: Supervisor: Analyze Conversation"
+      },
+      {
+        "command": "nexa.supervisor.rescore",
+        "title": "Nexa: Supervisor: Re-score History"
+      },
+      {
+        "command": "nexa.supervisor.export",
+        "title": "Nexa: Supervisor: Export Report"
       },
       {
         "command": "nexa.exportConfiguration",
@@ -234,6 +266,14 @@
       {
         "command": "nexa.memory.import",
         "title": "Nexa: Memory: Import…"
+      },
+      {
+        "command": "nexa.memory.bootstrap.update",
+        "title": "Nexa: Update Project Memory"
+      },
+      {
+        "command": "nexa.memory.bootstrap.reset",
+        "title": "Nexa: Reset Project Memory (bootstrap only)"
       }
     ],
     "keybindings": [
@@ -401,7 +441,7 @@
   },
   "dependencies": {
     "@nexa-harness/runtime": "workspace:*",
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#c9f99f7e06fbd725274c4e578019660ea5e0b403",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#f01003e8a09c1928fe77d645fe5bd86c7c0a141e",
     "pino": "10.4.0"
   },
   "devDependencies": {

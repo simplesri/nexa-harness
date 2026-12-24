@@ -888,6 +888,7 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
                         .positive()
                         .max(100_000_000)
                         .optional(),
+                      source: z.enum(["publisher", "user"]).optional(),
                     })
                     .strict(),
                 )

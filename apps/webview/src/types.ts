@@ -13,6 +13,7 @@ export interface ModelOption {
   readonly id: string;
   readonly displayName: string;
   readonly contextWindowTokens?: number | undefined;
+  readonly source?: "publisher" | "user" | undefined;
 }
 
 export interface ConfigurationState {

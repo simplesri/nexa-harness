@@ -19,6 +19,7 @@ import { send } from "./bridge.js";
 import type { ConfigurationState, MemoryState } from "./types.js";
 
 export type SectionId =
+  | "models"
   | "prompts"
   | "skills"
   | "mcp"
@@ -34,6 +35,13 @@ export const HARNESS_SECTIONS: readonly {
   readonly description: string;
   readonly keywords: readonly string[];
 }[] = [
+  {
+    id: "models",
+    title: "Recommended models",
+    description:
+      'Models suggested for each provider. Your models.json adds models or replaces the publisher entry with the same provider and id; set "hidden": true to remove one.',
+    keywords: ["models", "recommended", "catalog", "models.json", "context"],
+  },
   {
     id: "prompts",
     title: "Prompts",
@@ -66,7 +74,7 @@ export const HARNESS_SECTIONS: readonly {
     id: "voice",
     title: "Voice",
     description:
-      "Speech providers offered by the configuration. Voice input is planned; these entries are not used yet.",
+      "Speech providers from the publisher or your voice/providers.json. Customize, edit or reset them now; they take effect when voice input ships.",
     keywords: ["voice", "speech", "dictation", "stt", "tts"],
   },
   {
@@ -133,6 +141,13 @@ function sectionResources(
   config: ConfigurationState,
 ): readonly { readonly id: string; readonly name: string }[] {
   switch (id) {
+    case "models":
+      return config.providers.flatMap((provider) =>
+        provider.recommendedModels.map(({ id: key, displayName }) => ({
+          id: key,
+          name: displayName,
+        })),
+      );
     case "prompts":
       return config.resources?.prompts ?? [];
     case "skills":
@@ -204,6 +219,16 @@ export function HarnessSettings({
         >
           <legend id={`settings-section-${section.id}`}>{section.title}</legend>
           <p className="field-hint">{section.description}</p>
+          {section.id === "models" && (
+            <>
+              <RecommendedModels providers={config.providers} />
+              <ResetFileActions
+                group="models"
+                editLabel="Edit my models.json"
+                resetLabel="Reset my models…"
+              />
+            </>
+          )}
           {section.id === "prompts" && (
             <ResourceToggles
               group="prompts"
@@ -231,7 +256,13 @@ export function HarnessSettings({
             </>
           )}
           {section.id === "voice" && (
-            <VoiceProviders providers={config.voice ?? []} />
+            <>
+              <VoiceProviders providers={config.voice ?? []} />
+              <FileButton
+                group="voice"
+                label="Add a provider in voice/providers.json"
+              />
+            </>
           )}
           {section.id === "appearance" && (
             <ThemePicker theme={config.appearance?.theme ?? DEFAULT_THEME} />
@@ -331,6 +362,70 @@ function FileButton({
         {label}
       </button>
     </span>
+  );
+}
+
+/** Opens the user's copy of a whole config file, and removes it after host confirmation. */
+export function ResetFileActions({
+  group,
+  editLabel,
+  resetLabel,
+  disabled = false,
+}: {
+  readonly group: ConfigFileGroup;
+  readonly editLabel: string;
+  readonly resetLabel: string;
+  readonly disabled?: boolean;
+}) {
+  return (
+    <span className="inline-actions">
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={disabled}
+        onClick={() => send({ type: "config.file.edit", group })}
+      >
+        {editLabel}
+      </button>
+      <button
+        type="button"
+        className="text-button danger"
+        disabled={disabled}
+        onClick={() => send({ type: "config.file.reset", group })}
+      >
+        {resetLabel}
+      </button>
+    </span>
+  );
+}
+
+function RecommendedModels({
+  providers,
+}: {
+  readonly providers: ConfigurationState["providers"];
+}) {
+  const rows = providers.flatMap((provider) =>
+    provider.recommendedModels.map((model) => ({ provider, model })),
+  );
+  if (rows.length === 0)
+    return <p className="field-hint">No recommended models configured.</p>;
+  return (
+    <ul className="resource-list" aria-label="Recommended models">
+      {rows.map(({ provider, model }) => (
+        <li key={`${provider.id}:${model.id}`} className="resource-row">
+          <span className="entry-main">
+            <span className="entry-name">{model.displayName}</span>
+            <span className="field-hint">
+              {provider.name} · <code>{model.id}</code>
+              {model.contextWindowTokens === undefined
+                ? ""
+                : ` · ${model.contextWindowTokens.toLocaleString("en-US")} tokens`}
+            </span>
+          </span>
+          {model.source !== undefined && <EntrySource source={model.source} />}
+        </li>
+      ))}
+    </ul>
   );
 }
 

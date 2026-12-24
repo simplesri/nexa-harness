@@ -47,6 +47,7 @@ import { History } from "./History.js";
 import {
   HARNESS_SECTIONS,
   HarnessSettings,
+  ResetFileActions,
   visibleHarnessSections,
 } from "./HarnessSettings.js";
 import { ConfigOverview, useHighContrast } from "./ConfigOverview.js";
@@ -189,6 +190,8 @@ const SETTING_SECTIONS = {
   model: ["Provider", "Model", "API key", "refresh models", "discovery"],
   endpoint: ["OpenAI-compatible API endpoint", "base URL", "server", "local"],
   advanced: [
+    "App config",
+    "app-config",
     "Advanced",
     "settings.json",
     "effective configuration",
@@ -426,7 +429,7 @@ export function App({ initialScreen }: AppProps) {
   const jumpTargets = [
     ...(showModelForm ? [{ id: "model", title: "Model" }] : []),
     ...HARNESS_SECTIONS.filter(({ id }) => visibleHarness.includes(id)),
-    ...(showAdvanced ? [{ id: "advanced", title: "Advanced" }] : []),
+    ...(showAdvanced ? [{ id: "app-config", title: "App config" }] : []),
   ];
   const noSettingsMatch =
     !showModelForm && !showAdvanced && visibleHarness.length === 0;
@@ -737,16 +740,6 @@ export function App({ initialScreen }: AppProps) {
                             : "Set API key"}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={!config.ready}
-                        onClick={() =>
-                          send({ type: "config.file.edit", group: "models" })
-                        }
-                      >
-                        Edit my recommended models
-                      </button>
                       {selectedProvider?.requiresApiKey && (
                         <span className="field-hint">
                           {selectedProvider.hasApiKey
@@ -827,40 +820,25 @@ export function App({ initialScreen }: AppProps) {
             )}
             {showAdvanced && (
               <section
-                id="config-advanced"
+                id="config-app-config"
                 className="settings-form config-card"
-                aria-labelledby="config-advanced-title"
+                aria-labelledby="config-app-config-title"
               >
-                <h2 id="config-advanced-title" className="card-title">
-                  Advanced
+                <h2 id="config-app-config-title" className="card-title">
+                  App config
                 </h2>
                 <p className="field-hint">
-                  Your settings.json holds the choices made on this screen.
-                  Editing it directly is optional; invalid files are reported
-                  above and ignored.
+                  The publisher&apos;s app-config sets providers, defaults and
+                  limits. Your settings.json overrides it and holds the choices
+                  made on this screen; editing it directly is optional, and an
+                  invalid file is reported above and ignored.
                 </p>
-                <div className="inline-actions">
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={!config.ready}
-                    onClick={() =>
-                      send({ type: "config.file.edit", group: "settings" })
-                    }
-                  >
-                    Edit settings.json
-                  </button>
-                  <button
-                    type="button"
-                    className="text-button danger"
-                    disabled={!config.ready}
-                    onClick={() =>
-                      send({ type: "config.file.reset", group: "settings" })
-                    }
-                  >
-                    Reset all my settings…
-                  </button>
-                </div>
+                <ResetFileActions
+                  group="settings"
+                  editLabel="Edit settings.json"
+                  resetLabel="Reset all my settings…"
+                  disabled={!config.ready}
+                />
                 <details
                   className="inspection"
                   onToggle={(event) => {

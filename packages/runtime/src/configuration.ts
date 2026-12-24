@@ -303,6 +303,8 @@ export interface RecommendedModel {
   readonly displayName: string;
   /** Publisher/user-declared context window; absent when unknown. */
   readonly contextWindowTokens?: number;
+  /** Zone whose entry won; `user` also covers a user override of a publisher entry. */
+  readonly source: "publisher" | "user";
 }
 
 /**
@@ -317,6 +319,7 @@ export function resolveRecommendedModels(
 ): Readonly<Record<string, readonly RecommendedModel[]>> {
   const providerIds = new Set(publisher.providers.map((item) => item.id));
   const result: Record<string, RecommendedModel[]> = {};
+  const userEntries = new Set(userModels?.models);
   for (const model of mergeCatalogZones(
     publisherModels?.models,
     userModels?.models,
@@ -329,6 +332,7 @@ export function resolveRecommendedModels(
       ...(model.contextWindowTokens === undefined
         ? {}
         : { contextWindowTokens: model.contextWindowTokens }),
+      source: userEntries.has(model) ? "user" : "publisher",
     });
   }
   return result;

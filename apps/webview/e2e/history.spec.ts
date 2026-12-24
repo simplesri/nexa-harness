@@ -324,7 +324,14 @@ test("shows config sources, applies a theme and edits files in the user zone", a
         hasApiKey: true,
         supportsCustomBaseUrl: false,
         supportsModelDiscovery: true,
-        recommendedModels: [],
+        recommendedModels: [
+          {
+            id: "deepseek-v4-pro",
+            displayName: "DeepSeek V4 Pro",
+            contextWindowTokens: 1_000_000,
+            source: "user",
+          },
+        ],
       },
     ],
     models: ["deepseek-chat"],
@@ -395,6 +402,30 @@ test("shows config sources, applies a theme and edits files in the user zone", a
     id: "playwright",
   });
   await expect(page.getByText("npx -y @playwright/mcp@latest")).toBeVisible();
+
+  const models = page.getByRole("list", { name: "Recommended models" });
+  await expect(models).toContainText("DeepSeek V4 Pro");
+  await expect(models).toContainText("1,000,000 tokens");
+  await expect(models.getByText("Yours", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reset my models…" }).click();
+  expect(await lastSent(page, "config.file.reset")).toEqual({
+    type: "config.file.reset",
+    group: "models",
+  });
+  await page.getByRole("button", { name: "Customize Whisper" }).click();
+  expect(await lastSent(page, "config.file.edit")).toEqual({
+    type: "config.file.edit",
+    group: "voice",
+    id: "whisper-cli",
+  });
+  await page.getByRole("button", { name: "Edit settings.json" }).click();
+  expect(await lastSent(page, "config.file.edit")).toEqual({
+    type: "config.file.edit",
+    group: "settings",
+  });
+  await expect(
+    page.getByRole("navigation", { name: "Config sections" }),
+  ).toContainText("App config");
 
   await page.getByRole("button", { name: "Sync now" }).click();
   await lastSent(page, "config.sync");

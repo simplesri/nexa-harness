@@ -241,9 +241,19 @@ describe("resolveRecommendedModels", () => {
       },
     );
     expect(models).toEqual({
-      deepseek: [{ id: "a", displayName: "A (mine)" }],
-      "openai-compatible": [{ id: "c", displayName: "C" }],
+      deepseek: [{ id: "a", displayName: "A (mine)", source: "user" }],
+      "openai-compatible": [{ id: "c", displayName: "C", source: "user" }],
     });
+    expect(
+      resolveRecommendedModels(
+        config,
+        {
+          schemaVersion: 1,
+          models: [{ providerId: "deepseek", id: "a", displayName: "A" }],
+        },
+        undefined,
+      ).deepseek?.[0]?.source,
+    ).toBe("publisher");
   });
 
   it("passes through a declared context window and rejects implausible ones", () => {
@@ -259,7 +269,14 @@ describe("resolveRecommendedModels", () => {
       ],
     } as const;
     expect(resolveRecommendedModels(config, catalog, undefined)).toEqual({
-      deepseek: [{ id: "a", displayName: "A", contextWindowTokens: 1_000_000 }],
+      deepseek: [
+        {
+          id: "a",
+          displayName: "A",
+          contextWindowTokens: 1_000_000,
+          source: "publisher",
+        },
+      ],
     });
     for (const contextWindowTokens of [0, 12.5, 1e9]) {
       expect(

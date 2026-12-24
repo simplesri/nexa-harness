@@ -93,8 +93,8 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 
 ## Webview UI — `apps/webview`
 
-- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/config/diagnostics React experience, earlier-message paging, notices, the **Config** tab (search, jump bar, Model card, Advanced card), the applied theme and the model-strip **Compact** action.
-- [HarnessSettings.tsx](apps/webview/src/HarnessSettings.tsx) — Config cards for Prompts, Skills, MCP servers (status, consent, reconnect), Voice, Context, Budgets, Memory and Appearance (theme picker); entries show their source and Customize/Edit/Reset actions, preferences their source badge and Reset.
+- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/config/diagnostics React experience, earlier-message paging, notices, the **Config** tab (search, jump bar, Model card, App config card for `settings.json` with the effective-configuration inspector), the applied theme and the model-strip **Compact** action.
+- [HarnessSettings.tsx](apps/webview/src/HarnessSettings.tsx) — Config cards for Recommended models, Prompts, Skills, MCP servers (status, consent, reconnect), Voice, Context, Budgets, Memory and Appearance (theme picker); entries show their source and Customize/Edit/Reset actions, whole files (`models.json`, `settings.json`) Edit and Reset, preferences their source badge and Reset.
 - [ConfigOverview.tsx](apps/webview/src/ConfigOverview.tsx) — Config tab header card: publisher version, file-validity pill, Sync now, open-folder actions and the skipped-file list; `useHighContrast`.
 - [executionTree.ts](apps/webview/src/executionTree.ts) and [its tests](apps/webview/src/executionTree.test.ts) — groups projected operations by run into a parent/child tree for the Diagnostics **Execution** tab.
 - [Attachments.tsx](apps/webview/src/Attachments.tsx) — blue attachment chips with remove, sent-file chips and drag-and-drop URI extraction.

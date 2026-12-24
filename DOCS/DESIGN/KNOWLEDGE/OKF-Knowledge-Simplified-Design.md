@@ -34,7 +34,7 @@ flowchart TD
     C --> S
 ```
 
-Implement a small TypeScript module inside each harness, with a thin adapter to its existing tools and event bus. Do not create a new application or shared orchestration framework. Extract a standalone reusable module later only if useful.
+Implement one harness-neutral TypeScript module in **NexaCommons** (`@nexa-commons/sdk/knowledge`, `src/knowledge/`), with a thin adapter in each consumer (`nexa-harness` and Flex Chat) to its existing tools, configuration and event bus. This supersedes the earlier "inside each harness" wording: the OKF codec, path containment, search/read/save service, revision CAS, config schema, telemetry contract and prompt fragment live in commons and are shared; the consumers own only tool registration, permissions, prompt wiring, logger/Supervisor emit, publisher templates and the UI view. Do not create a new application or shared orchestration framework.
 
 - **LLM:** decides useful knowledge, scope, type, content, related links and retrieval need.
 - **Tool service:** searches, reads, validates and writes Markdown files.

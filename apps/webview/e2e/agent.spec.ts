@@ -45,11 +45,11 @@ test("Agent mode shows permissions, approval actions and change counts", async (
     preset: "ask-tools",
     presets: [
       "read-only",
-      "ask-always",
+      "ask-everything",
       "ask-tools",
       "auto-edit",
       "session-unrestricted",
-      "autonomous",
+      "unrestricted",
     ],
     grants: [],
     available: false,
@@ -61,11 +61,11 @@ test("Agent mode shows permissions, approval actions and change counts", async (
     preset: "ask-tools",
     presets: [
       "read-only",
-      "ask-always",
+      "ask-everything",
       "ask-tools",
       "auto-edit",
       "session-unrestricted",
-      "autonomous",
+      "unrestricted",
     ],
     grants: ["modify"],
     available: true,
@@ -77,12 +77,12 @@ test("Agent mode shows permissions, approval actions and change counts", async (
   await expect(preset.locator("option")).toHaveCount(6);
   await dispatch({
     type: "agent.permission.state",
-    preset: "autonomous",
-    presets: ["ask-tools", "auto-edit", "autonomous"],
+    preset: "unrestricted",
+    presets: ["ask-tools", "auto-edit", "unrestricted"],
     grants: ["modify"],
     available: true,
   });
-  await expect(preset).toHaveValue("autonomous");
+  await expect(preset).toHaveValue("unrestricted");
   await expect(page.getByRole("note")).toContainText("not sandboxed");
   await preset.selectOption("auto-edit");
   await page.getByRole("button", { name: "Revoke chat grants" }).click();

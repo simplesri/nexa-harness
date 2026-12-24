@@ -28,61 +28,71 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [protocol.ts](packages/runtime/src/protocol.ts) — validated, versioned host/webview event schemas.
 - [profiles.ts](packages/runtime/src/profiles.ts) — Ask/Plan/Agent prompt-profile instructions pinned per turn.
 - [profiles.test.ts](packages/runtime/src/profiles.test.ts) — Ask/Plan profile safety and output-shape tests.
-- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap).
-- [permissions.ts](packages/runtime/src/permissions.ts) — the six Agent permission presets, labels/descriptions, operation policy table, grantable operations, `decidePermission`, strictness and legacy migration.
+- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap, per-turn usage totals).
+- [contextEditing.ts](packages/runtime/src/contextEditing.ts) — Batch elision of stale tool results within an agent turn (controls quadratic input-token growth); re-exports `@nexa-commons/sdk/context`.
+- [permissions.ts](packages/runtime/src/permissions.ts) — the six offered Agent presets over the unified `@nexa-commons/sdk/permissions` vocabulary: harness capability floor, descriptions, grantable operations, `decidePermission`, cell-wise `effectivePermissionPolicy` and legacy-id migration.
 - [agent.test.ts](packages/runtime/src/agent.test.ts) — agent loop, invalid calls, cancellation and permission policy tests.
 - [localScripts.ts](packages/runtime/src/localScripts.ts) — toolbox catalog validation, deterministic discovery and script argument validation (`parseLocalScriptArguments`).
 - [localScripts.test.ts](packages/runtime/src/localScripts.test.ts) — rejection, discovery policy, ranking, UTF-8 response budget and argument tests.
 - [scriptRelease.ts](packages/runtime/src/scriptRelease.ts) — Ed25519 signed script releases: key IDs, key generation, signing and verification (signature, role, revocation, rollback, file hashes, catalog) ([tests](packages/runtime/src/scriptRelease.test.ts)).
 - [chat.ts](packages/runtime/src/chat.ts) — LangChain provider adapters and stream normalization.
-- [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution.
+- [configuration.ts](packages/runtime/src/configuration.ts) — publisher/user schemas and effective settings resolution, including catalog merging for MCP servers and skills (zone merging and safe-endpoint checks come from NexaCommons `config/policy`).
 - [settings.ts](packages/runtime/src/settings.ts) — shared numeric setting bounds/descriptors, validation and settings search used by schemas, protocol and UI.
 - [history.test.ts](packages/runtime/src/history.test.ts) — history/settings protocol bounds, setting helpers and history event registration.
+- [harnessSettings.ts](packages/runtime/src/harnessSettings.ts) — publisher-tunable context, budget, memory and MCP preferences: descriptors with code-owned bounds, publisher/user zone schemas, source-attributed views, resolution and validated single-key writes (the engine is NexaCommons `config/policy`; the harness owns the descriptors).
+- [budget.ts](packages/runtime/src/budget.ts) — `ResourceGovernor` (from `@nexa-commons/sdk/context`): parent/child token, time, tool-call and concurrency budgets with all-or-nothing reservations; unknown cost is disclosed.
+- [compaction.ts](packages/runtime/src/compaction.ts) — estimated-token trigger and compaction planning (from `@nexa-commons/sdk/context`), plus the harness summarizer prompt and prompt history that substitutes the stored summary.
+- [harness.test.ts](packages/runtime/src/harness.test.ts) — preference resolution, governor reservation and compaction tests.
 - [telemetry.ts](packages/runtime/src/telemetry.ts) — strict metadata-only projection boundary.
 - [evaluation.ts](packages/runtime/src/evaluation.ts) — deterministic, versioned run-lifecycle evaluation.
 
 ### Observability — `packages/runtime/src/observability`
 
-- [levels.ts](packages/runtime/src/observability/levels.ts) — log levels, logging settings schema, `parseLoggingConfig`, per-sink/module routing and the temporary diagnostics override.
-- [events.ts](packages/runtime/src/observability/events.ts) — event registry, envelope/health schemas and allowlisted event payload and log fields.
-- [instrumentation.ts](packages/runtime/src/observability/instrumentation.ts) — operation lifecycle tracking and AsyncLocalStorage correlation.
-- [collector.ts](packages/runtime/src/observability/collector.ts) — sequenced in-memory event collector, ring buffer, dedupe and gap reporting.
-- [projection.ts](packages/runtime/src/observability/projection.ts) — browser-safe operation projection for the inspector.
+- [levels.ts](packages/runtime/src/observability/levels.ts) — log levels (severity math from NexaCommons `observability/levels`), logging settings schema, `parseLoggingConfig`, per-sink/module routing and the temporary diagnostics override.
+- [events.ts](packages/runtime/src/observability/events.ts) — harness event catalog (families, payload keys) bound via NexaCommons `defineEventCatalog`; envelope/health schemas and allowlisted log fields.
+- [instrumentation.ts](packages/runtime/src/observability/instrumentation.ts) — binds the harness catalog to NexaCommons `createInstrumentation` (operation lifecycle, AsyncLocalStorage correlation).
+- [collector.ts](packages/runtime/src/observability/collector.ts) — harness-bound NexaCommons `EventCollector` (sequencing, ring buffer, dedupe, gap reporting).
+- [projection.ts](packages/runtime/src/observability/projection.ts) — browser-safe projection re-exported from NexaCommons; `applyEvent` binds the harness catalog.
 - [observability.test.ts](packages/runtime/src/observability.test.ts) — event, collector, projection and config regressions.
 
 ## VS Code extension host — `apps/vscode-extension`
 
 - [extension.ts](apps/vscode-extension/src/extension.ts) — activation, commands (including **Attach to Nexa**), panel registration and project-root changes.
 - [chatHost.ts](apps/vscode-extension/src/chatHost.ts) — shared host-owned chat/session state, streaming, cancellation, webview bridge, attachments (picker, drop, current editor file, read on send) and Agent turns (configured/session permission presets, approvals, proposed-diff provider, diagnostics, commands).
-- [agentTools.ts](apps/vscode-extension/src/agentTools.ts) — `AgentWorkspace`: contained, protected-path-aware reads/search and staged create/edit/delete with no-overwrite and stale-content checks.
+- [agentTools.ts](apps/vscode-extension/src/agentTools.ts) — `AgentWorkspace`: contained (NexaCommons `resolveContainedPath`, `contained` link policy), protected-path-aware reads/search and staged create/edit/delete with no-overwrite and stale-content checks.
 - [agentExecutor.ts](apps/vscode-extension/src/agentExecutor.ts) — `AgentToolHost`: enforces the effective preset and grants, requests approvals, applies changes, runs commands, audits decisions.
-- [approvals.ts](apps/vscode-extension/src/approvals.ts) — one-shot, run-scoped `ApprovalBroker`.
-- [commandRunner.ts](apps/vscode-extension/src/commandRunner.ts) — approved shell commands and the shared `runProcess` (timeout, bounded output, process-tree kill, secret-filtered environment); not sandboxed.
+- [approvals.ts](apps/vscode-extension/src/approvals.ts) — re-exports the one-shot, run-scoped `ApprovalBroker` from NexaCommons `approvals`.
+- [commandRunner.ts](apps/vscode-extension/src/commandRunner.ts) — approved shell commands; `runProcess` (timeout, bounded output, process-tree kill) comes from NexaCommons `workspace`; the harness keeps its secret-filtered environment (`NEXA_DEV_` prefix); not sandboxed.
 - Local Script Toolbox (Windows): [scriptTrust.ts](apps/vscode-extension/src/scriptTrust.ts) — compiled-in publisher keys, revocations, rollback floor and dev overrides; [scriptToolbox.ts](apps/vscode-extension/src/scriptToolbox.ts) — verifies hosted releases, installs them in the app's `scripts` directory, keeps an offline cache, and records rollback/revocation state; [configurationService.ts](apps/vscode-extension/src/configurationService.ts) — gates the hosted download on accepted publisher config and reads signed release files; [scriptRunner.ts](apps/vscode-extension/src/scriptRunner.ts) — per-turn pinned `search_scripts`/`run_script` port running verified bytes under the Node permission model ([tests](apps/vscode-extension/src/scriptToolbox.test.ts)).
+- [mcpManager.ts](apps/vscode-extension/src/mcpManager.ts) — MCP connections for enabled, user-consented servers (consent bound to the endpoint), status, deferred tool search and validated, bounded tool calls (argument validation from NexaCommons `mcp`).
+- [memoryService.ts](apps/vscode-extension/src/memoryService.ts) — local project (`.nexa\data\memory`) and user memory: list/edit/pin/delete/clear, retention purge, secret rejection (both from NexaCommons `memory`) and the cited recall/remember agent port.
+- [harnessServices.test.ts](apps/vscode-extension/src/harnessServices.test.ts) — MCP consent/endpoint/argument and memory scope/secret/retention tests.
 - Agent tests: [agentTools](apps/vscode-extension/src/agentTools.test.ts), [agentExecutor](apps/vscode-extension/src/agentExecutor.test.ts), [approvals](apps/vscode-extension/src/approvals.test.ts), [commandRunner](apps/vscode-extension/src/commandRunner.test.ts).
-- [review/reviewService.ts](apps/vscode-extension/src/review/reviewService.ts) — apply-then-review core: checkpoints originals before the first write, keep/undo per change, file or all, conflict refusal, verified rollback and crash recovery ([tests](apps/vscode-extension/src/review/reviewService.test.ts)).
-- [review/reviewModel.ts](apps/vscode-extension/src/review/reviewModel.ts) — pure helpers: net change kind, hunk building/rebasing, path keys and the bounded `ReviewFile` projection for the webview.
+- [review/reviewService.ts](apps/vscode-extension/src/review/reviewService.ts) — apply-then-review core: checkpoints originals before the first write, keep/undo per change, file or all, conflict refusal, verified rollback and crash recovery; byte-safe checkpoints and owner liveness from NexaCommons `transactions` ([tests](apps/vscode-extension/src/review/reviewService.test.ts)).
+- [review/reviewModel.ts](apps/vscode-extension/src/review/reviewModel.ts) — pure helpers: net change kind, hunk building (hunk decisions/rebasing from NexaCommons `transactions`), path keys and the bounded `ReviewFile` projection for the webview.
 - [review/reviewController.ts](apps/vscode-extension/src/review/reviewController.ts) — VS Code side of review: inline decorations and CodeLens, side-by-side diff via the `nexa-original` content provider, navigation, status bar, confirmations and orphan recovery prompts.
-- [configurationService.ts](apps/vscode-extension/src/configurationService.ts) — publisher sync, user settings, model discovery and SecretStorage.
-- [sessionStore.ts](apps/vscode-extension/src/sessionStore.ts) — SQLite schema v5 (v4 count-only `change_stats`; v5 attachment refs and host-only attachment context), migrations, recovery, transactional run persistence, history search/paging, export data and delete.
+- [configurationService.ts](apps/vscode-extension/src/configurationService.ts) — publisher sync, user settings, model discovery, SecretStorage and contained skill reads (NexaCommons `resources`).
+- [sessionStore.ts](apps/vscode-extension/src/sessionStore.ts) — SQLite schema v6 (v4 count-only `change_stats`; v5 attachment refs and host-only attachment context; v6 `session_compactions`), migrations, recovery, transactional run persistence (transaction and corrupt-file recovery helpers from NexaCommons `storage`), history search/paging, export data and delete.
 - [historyExport.ts](apps/vscode-extension/src/historyExport.ts) — Markdown/JSON conversation export and Windows-safe export file names.
 - [workspaceLinks.ts](apps/vscode-extension/src/workspaceLinks.ts) — resolves chat file references to real files inside the project (symlink/junction safe).
 - [workspaceFiles.ts](apps/vscode-extension/src/workspaceFiles.ts) — attachment validation (`statWorkspaceFile`), bounded contained reads and root-only exclusive new-file creation.
 - [attachments.ts](apps/vscode-extension/src/attachments.ts) — host-owned attachment list and limits, untrusted context formatting, and history de-duplication of re-sent files ([tests](apps/vscode-extension/src/attachments.test.ts)).
 - [project.ts](apps/vscode-extension/src/project.ts) — multi-root selection and project/user storage scopes.
-- [logging.ts](apps/vscode-extension/src/logging.ts) — scoped Pino logging service: per-sink routing, allowlisted fields, output channels, contained datetime-prefixed project JSONL, rotation and pruning.
+- [logging.ts](apps/vscode-extension/src/logging.ts) — scoped Pino logging service: per-sink routing, allowlisted fields, output channels, contained datetime-prefixed project JSONL, rotation and pruning (directory containment, file naming and pruning from NexaCommons `observability`).
 - [observability.ts](apps/vscode-extension/src/observability.ts) — composes collector, instrumentation, logging and the SQLite sink; serves inspector log queries.
 - [databaseSink.ts](apps/vscode-extension/src/databaseSink.ts) — bounded, batched queue to the SQLite worker with health, backoff and shutdown drain.
 - [observabilityWorker.ts](apps/vscode-extension/src/observabilityWorker.ts) — worker-thread SQLite schema, writes, retention and keyset log queries.
 - [logging.test.ts](apps/vscode-extension/src/logging.test.ts) and [observability.test.ts](apps/vscode-extension/src/observability.test.ts) — canary privacy, routing, overrides, project scoping, pruning, junction containment, SQLite paging/correlation and worker failure.
-- [build.mjs](apps/vscode-extension/build.mjs) — extension-host and observability-worker bundle configuration.
+- [build.mjs](apps/vscode-extension/build.mjs) — extension-host and observability-worker bundle configuration, including the `import.meta.url` shim and a post-build bundle load check.
 - [SessionStore tests](apps/vscode-extension/src/sessionStore.test.ts) and [project tests](apps/vscode-extension/src/project.test.ts) — persistence, history search/paging/delete, migration, recovery and scope regressions.
 - [historyExport tests](apps/vscode-extension/src/historyExport.test.ts) and [workspaceLinks tests](apps/vscode-extension/src/workspaceLinks.test.ts) — export format and file-reference containment.
 - [workspaceFiles tests](apps/vscode-extension/src/workspaceFiles.test.ts) — traversal/junction reads, symlink collisions, exclusive concurrent creation, file-name rules and Mermaid/code artifact extraction.
 
 ## Webview UI — `apps/webview`
 
-- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/settings/diagnostics React experience, earlier-message paging, notices and searchable settings.
+- [App.tsx](apps/webview/src/App.tsx) — shared chat/history/settings/diagnostics React experience, earlier-message paging, notices, searchable Settings sections and the model-strip **Compact** action.
+- [HarnessSettings.tsx](apps/webview/src/HarnessSettings.tsx) — Settings sections for Context, Budgets, MCP servers (status, consent, reconnect), Skills and Memory (records, edit, pin, delete, two-step clear), each preference with its source badge and Reset.
+- [executionTree.ts](apps/webview/src/executionTree.ts) and [its tests](apps/webview/src/executionTree.test.ts) — groups projected operations by run into a parent/child tree for the Diagnostics **Execution** tab.
 - [Attachments.tsx](apps/webview/src/Attachments.tsx) — blue attachment chips with remove, sent-file chips and drag-and-drop URI extraction.
 - [ChangesPanel.tsx](apps/webview/src/ChangesPanel.tsx) — the **Changes** tab: pending agent changes as unified diffs with keep/undo per change, file and all, navigation and view selection.
 - [History.tsx](apps/webview/src/History.tsx) — conversation and prompt history: search, paging, open, reuse, export and delete.
@@ -91,9 +101,9 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [replySections.ts](apps/webview/src/replySections.ts) — splits a reply into heading sections and code blocks for per-section copy.
 - [turnSummary.ts](apps/webview/src/turnSummary.ts) and [its tests](apps/webview/src/turnSummary.test.ts) — the grey per-reply summary line (duration, tokens, lines, code blocks, files referenced).
 - [types.ts](apps/webview/src/types.ts) — webview configuration state types.
-- [UsageStrip.tsx](apps/webview/src/UsageStrip.tsx) — model-strip items after **Change**: DeepSeek billing and conversation tokens.
+- [UsageStrip.tsx](apps/webview/src/UsageStrip.tsx) — model-strip items after **Change**: DeepSeek billing, conversation tokens and the estimated context occupancy.
 - [deepseekBilling.ts](apps/webview/src/deepseekBilling.ts) and [its tests](apps/webview/src/deepseekBilling.test.ts) — DeepSeek peak/off-peak schedule, ported from Flex Chat and corrected for daylight saving time.
-- [Diagnostics.tsx](apps/webview/src/Diagnostics.tsx) — live inspector: sink health, execution events, event detail and paged log search.
+- [Diagnostics.tsx](apps/webview/src/Diagnostics.tsx) — live inspector: sink health, the default **Execution** operation tree, execution events, event detail and paged log search.
 - [ErrorBoundary.tsx](apps/webview/src/ErrorBoundary.tsx) — render-failure recovery and safe client diagnostics.
 - [bridge.ts](apps/webview/src/bridge.ts) — validated VS Code message bridge and browser-safe diagnostic reporting.
 - [styles.css](apps/webview/src/styles.css) — VS Code theme-aware and accessible styling.
@@ -102,4 +112,5 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [Playwright config](apps/webview/playwright.config.ts), [chat smoke test](apps/webview/e2e/chat.spec.ts) and [diagnostics inspector test](apps/webview/e2e/diagnostics.spec.ts) and [history/settings test](apps/webview/e2e/history.spec.ts) — browser-level UI coverage with a fake host.
 - [phase4.spec.ts](apps/webview/e2e/phase4.spec.ts) — Ask/Plan selection, attachment picker/chips/remove/drop, generated-artifact requests, pinned layout, the usage/billing strip, New chat reset and the N empty-state mark, and reasoning visibility, copy icons and the reply summary.
 - [agent.spec.ts](apps/webview/e2e/agent.spec.ts) — Agent availability, permission preset, grant revoke, approval/diff requests, tool-card updates and change counts.
+- [harness.spec.ts](apps/webview/e2e/harness.spec.ts) — harness preference source/Reset/range validation, MCP connection consent and memory delete/two-step clear.
 - [review.spec.ts](apps/webview/e2e/review.spec.ts) — Changes tab reveal and badge, diff rows, keep/undo/open/navigate/view messages and conflict display.

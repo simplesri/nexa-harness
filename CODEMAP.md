@@ -6,7 +6,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/index.ts`
 
-- Re-exports `agent.ts`, `chat.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
+- Re-exports `agent.ts`, `chat.ts`, `contextEditing.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
 
 ### `src/protocol.ts`
 
@@ -18,18 +18,42 @@ This map points assistants to source symbols without implying that roadmap-only 
 - Review: `REVIEW_DECISIONS`, `REVIEW_FILE_KINDS`, `REVIEW_HUNK_DECISIONS`, `MAX_REVIEW_FILES`/`HUNKS`/`HUNK_LINES`/`LINE_CHARS`; `reviewDiffLineSchema`, `reviewHunkSchema`, `reviewFileSchema`, `reviewOutcomeSchema`, `reviewStateSchema` (host event `review.state`, optional `cursor`, `outcome`, `reveal`) with types; webview messages `review.decide`, `review.decideAll`, `review.restore`, `review.open`, `review.navigate`, `review.view.select`.
 - `sessionUsageSchema` / `SessionUsage` — host event `session.usage`: provider-reported conversation spend (input/output), reported/unreported turn counts, and optional last-completed-request `context` occupancy. Sent after each snapshot and after every turn ends.
 - `config.state` provider `recommendedModels` entries carry an optional `contextWindowTokens`.
+- `RESOURCE_SETTING_GROUPS` / `ResourceSettingGroup`, `ResourceSettingView`, internal `resourceSettingIdSchema` and `resourceSettingViewSchema`; `config.resource.set` writes one user preference and `config.state.resources` projects the effective catalog without endpoints.
 - Agent (Phase 5): `TOOL_ACTIVITY_STATUSES`, `ToolActivityStatus`, `MAX_TOOL_TARGET_CHARS`, `MAX_TOOL_ACTIVITIES`, `toolActivitySchema` / `ToolActivity`; `conversationMessageSchema.changes` (count-only `files`, `linesAdded`, `linesRemoved`, `commands`); webview messages `agent.permission.select`, `approval.respond` (`approve` | `approve-session` | `reject`), `approval.diff`, `agent.grants.revoke`; host events `agent.permission.state` (`preset`, offered `presets`, `grants`, `available`), `chat.tool` (no sequence; upsert by `callId`), and optional `run.tools` in `state.snapshot`.
+- Phases 6–8: re-exports `HARNESS_PREFERENCE_DESCRIPTORS`, `HARNESS_SECTIONS` and their types (browser-safe); `MCP_SERVER_STATES`, internal `mcpServerStatusSchema` / `McpServerStatus` (origin only); `MEMORY_SCOPES`, `MEMORY_CATEGORIES`, `MAX_MEMORY_VIEW_RECORDS`, `MAX_MEMORY_CONTENT_CHARS`, internal `memoryIdSchema`, `memoryRecordViewSchema` / `MemoryRecordView`, `preferenceViewSchema`; `COMPACTION_STATUSES`. Webview messages `config.preference.set` (`null` resets), `context.compact`, `mcp.consent`, `mcp.reconnect`, `memory.refresh`, `memory.update`, `memory.delete`, `memory.clear`; host events `mcp.status`, `memory.state`, `context.compaction`; `config.state.preferences`/`memoryAvailable`; `session.usage.estimatedHistoryTokens`/`compaction`.
 
 ### `src/permissions.ts`
 
-- `TOOL_OPERATIONS` / `ToolOperation` (incl. `script`), `PERMISSION_PRESETS` / `PermissionPreset` (`read-only`, `ask-always`, `ask-tools`, `auto-edit`, `session-unrestricted`, `autonomous`), `DEFAULT_PERMISSION_PRESET` (`ask-tools`), `PERMISSION_PRESET_LABELS`, `PERMISSION_PRESET_DESCRIPTIONS`, `SESSION_ONLY_PRESETS`, `PERMISSION_PRESET_STRICTNESS`, `GRANTABLE_OPERATIONS` / `GrantableOperation` (read, create, modify, delete, terminal, script), `PermissionDecision`, internal `ALLOW_WORKSPACE_TOOLS`, `PRESET_POLICY` (`script`: read-only deny, ask presets ask, workspace-autonomous allow).
-- `decidePermission(preset, operation, grants, confirmRequested?)` (grants relax only `ask`, never `deny`; model `confirm` turns `allow` into `ask`), `stricterPreset`, `migratePermissionPreset` (legacy `ask` → `ask-tools`), `isGrantableOperation`, `isPermissionPreset`.
+- Wraps the unified vocabulary in `@nexa-commons/sdk/permissions` (commons Phase 7): the matrix, labels, aliases and cell-wise tightening live there.
+- `TOOL_OPERATIONS` / `ToolOperation` (incl. `script`), `PERMISSION_PRESETS` / `PermissionPreset` (the six offered unified ids: `read-only`, `ask-everything`, `ask-tools`, `auto-edit`, `session-unrestricted`, `unrestricted`), `DEFAULT_PERMISSION_PRESET` (`ask-tools`), `PERMISSION_PRESET_LABELS` (from commons), `PERMISSION_PRESET_DESCRIPTIONS` (harness wording), `SESSION_ONLY_PRESETS`, `GRANTABLE_OPERATIONS` / `GrantableOperation` (read, create, modify, delete, terminal, script, mcp, memory), `PermissionDecision` (`allow`/`ask`/`deny`), `HARNESS_PERMISSION_FLOOR` (network and outside-workspace denied), re-exported type `PermissionPolicy`.
+- `permissionPolicy(preset)` (commons `presetPolicy` with the floor, `propose` → `ask`), `effectivePermissionPolicy(a, b)` (cell-wise stricter of turn snapshot and live preset), `decidePermission(presetOrPolicy, operation, grants, confirmRequested?)` (grants relax only `ask`, never `deny`; model `confirm` turns `allow` into `ask`), `migratePermissionPreset` (legacy `ask` → `ask-tools`, `ask-always` → `ask-everything`, `autonomous` → `unrestricted`; unoffered ids → undefined), `isGrantableOperation`, `isPermissionPreset`.
 
 ### `src/agent.ts`
 
-- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts` and `run_script`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (excludes script tools), `agentToolDefinitions({ scripts })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
-- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions`, `AgentLoopResult`.
-- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, executes through the injected executor, bounds results, stops at the step cap or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+- `MAX_AGENT_STEPS` (24), `MAX_TOOL_RESULT_CHARS`, `AGENT_TOOL_SCHEMAS` (mutating and terminal tools accept optional `confirm`; includes `search_scripts`, `run_script` and `skill`), `AgentToolName`, `AgentToolArgs`, `AgentToolDefinition`, `SCRIPT_TOOL_NAMES`, `AGENT_TOOLS` (unconditional workspace tools), `agentToolDefinitions({ scripts, skills })`, `isAgentToolName`; internals `DESCRIPTIONS`, `definition`, `ALL_TOOL_NAMES`.
+- `agentToolDefinitions({ scripts, skills, mcp, memory })` offers optional groups; `MCP_TOOL_NAMES` (`mcp_search_tools` read, `mcp_call_tool` `mcp`), `MEMORY_TOOL_NAMES` (`memory_recall` read, `memory_remember` `memory`); internal `optionalGroup`.
+- Types `AgentToolStatus`, `AgentToolOutcome`, `ValidatedToolCall`, `AgentToolExecutor`, `AgentLoopOptions` (optional `governor: ResourceGovernor`), `AgentLoopUsage` (summed input/output/cached tokens, `peakStepInputTokens`, `elidedResults`), `AgentLoopResult` (`stopReason`: `completed` | `max-steps` | `budget`; `usage`).
+- `runAgentLoop` — validates calls, reports invalid ones via `onInvalidCall`, reserves each call on the governor and charges reported tokens, aggregates per-step usage, executes through the injected executor, bounds results, stops at the step cap, budget exhaustion or abort; internals `abortIfNeeded`, `bounded`, `executeCall`.
+
+### `src/contextEditing.ts`
+
+- `ToolResultPolicy`, `DEFAULT_TOOL_RESULT_POLICY` (keep last 2 steps, elide once 24K stale chars accumulate, keep a 600-char head), `ToolResultEntry`, `elisionMarker`, `elideStaleToolResults(entries, currentStep, policy)` — re-exported from `@nexa-commons/sdk/context` (batch, in-place, cache-friendly elision of stale tool output inside one agent turn).
+
+### `src/harnessSettings.ts`
+
+- `HARNESS_SECTIONS` / `HarnessSection` (`context`, `budget`, `memory`, `mcp`), `HARNESS_PREFERENCE_KEYS` / `HarnessPreferenceKey`, `HarnessPreferenceDescriptor` (commons `PreferenceDescriptor`), `HARNESS_PREFERENCE_DESCRIPTORS` (label, description, bounds and default per key; `memory.enabled` is `userOnly`), internal `num`, `descriptor`, `sectionSchema` (commons `preferenceSectionSchema`; publisher adds `memory.available`). The preference engine lives in NexaCommons `@nexa-commons/sdk/config/policy` (browser-safe).
+- `harnessPublisherFields`, `harnessUserFields` — zone schemas spread into the publisher/user config schemas.
+- `EffectiveHarnessSettings`, `HarnessPreferenceSource` (`user` | `publisher` | `default`), `HarnessPreferenceView`, `describeHarnessPreferences(publisher, user)`, `resolveHarnessSettings` (memory enabled only when available and user-consented), `validateHarnessPreference` (`null` clears), `applyHarnessPreference` (immutable single-key user-zone write) — the three delegate to commons `describePreferences`, `validatePreference`, `applyPreference`.
+
+### `src/budget.ts`
+
+- Re-exported from `@nexa-commons/sdk/context`: `BUDGET_RESOURCES` / `BudgetResource`, `BudgetLimits`, `BudgetSnapshot` (`costKnown: false`), `BudgetLease`, `BudgetReservation`, `BUDGET_RESOURCE_LABELS`.
+- `ResourceGovernor` (commons) — constructor (`parent`, `now`), `child`, `exhausted`, `reserveToolCall` (all levels or none), `recordTokens` (`undefined` counts an unreported request), `snapshot`; private `#chain`, `#ownExhausted`.
+
+### `src/compaction.ts`
+
+- Re-exported from `@nexa-commons/sdk/context`: `estimateTokens` (chars/4), `shouldCompact`, `CompactableMessage`, `CompactionRecord`, `CompactionPlan`, `planCompaction` (continues after the previous compaction point and keeps the newest messages verbatim).
+- Harness-owned: `MAX_COMPACTION_SUMMARY_CHARS`, `MAX_COMPACTION_INPUT_CHARS`, `compactionPrompt` (summarizer wording), `compactedPromptHistory` (wraps commons `compactedHistory`; summary replaces messages through `throughMessageId`).
 
 ### `src/localScripts.ts`
 
@@ -54,11 +78,11 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/chat.ts`
 
-- Types: `PromptMessage`, `ModelUsage`, `ModelChunk`, `StreamingChatModel` (optional `startToolConversation(messages, tools)` for tool-capable adapters), `ModelFactory`.
+- Types: `PromptMessage`, `ModelUsage` (optional `cachedInputTokens` from `input_token_details.cache_read`), `ModelChunk`, `ToolCallingConversation` (optional `elidedResults()`), `StreamingChatModel` (optional `startToolConversation(messages, tools)` for tool-capable adapters; its history applies `elideStaleToolResults` before each step), `ModelFactory`.
 - `langChainMessages` — maps protocol roles to LangChain messages.
 - `chunkText` — extracts text from provider chunks.
 - `reasoningText` — extracts only provider-exposed reasoning text.
-- `usageOf` — reads valid provider-reported token counts.
+- `usageOf` / `isCount` — read valid provider-reported token counts.
 - `createLangChainModelFactory` — constructs the registered provider adapter and returns its stream interface.
 
 ### `src/configuration.ts`
@@ -69,7 +93,9 @@ This map points assistants to source symbols without implying that roadmap-only 
 - Review settings: `REVIEW_MODES` (`review`, `auto-keep`), `REVIEW_VIEWS` (`inline`, `side-by-side`), `ReviewMode`, `ReviewView`, internal `reviewConfigSchema` (`agent.review.mode`/`view`/`revealOnChange`), `EffectiveReviewSettings` on `EffectiveAgentSettings.review` (user ?? publisher ?? `review`/`inline`/`true`).
 - `resolveAgentSettings` (user may narrow presets and pick a default among them), `resolveAttachmentSettings` (files and MB → bytes).
 - `resolveEffectiveSettings` — validates and resolves publisher defaults plus user overrides.
-- `resolveRecommendedModels` — merges publisher and user model suggestions per provider (user wins; `hidden` removes).
+- `EffectiveMcpServer` and `EffectiveSkill`; internal `resourceFields`, `resourceList`, `mcpServerSchema`, `skillSchema`, `resourceOverridesSchema`, `resourceConfigFields` and `mergeResourceSettings` (= commons `mergeZoneItems`) combine bounded catalogs by ID, with user preference and provenance.
+- `resolveRecommendedModels` — merges publisher and user model suggestions per provider with commons `mergeCatalogZones` (user wins; `hidden` removes).
+- Internal `safeEndpoint` = commons `safeEndpointSchema()` (HTTPS, or HTTP on loopback). Shared helpers come from browser-safe `@nexa-commons/sdk/config/policy`.
 - `providerDefaultBaseUrl` — publisher `defaultBaseUrl` or the adapter's built-in endpoint.
 
 ### `src/telemetry.ts`
@@ -85,11 +111,13 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/observability/` (exported from `src/index.ts`; collector and instrumentation are Node-only)
 
-- `levels.ts`: `LOG_SEVERITY`, `LogThreshold`, `LogLevel`, `LOG_SINK_IDS`, `LogSinkId`, `MODULE_PATTERN`, `DIAGNOSTIC_CODE_PATTERN`, `loggingConfigSchema`, `LoggingConfig`, `LoggingConfigInput`, `DEFAULT_LOGGING_CONFIG`, `parseLogThreshold`, `parseLoggingConfig` (merges partial per-sink settings), `acceptsRecord`, `withDiagnosticsOverride`. Internal: `isPlainObject`, `resolveModuleRule`, `moduleThreshold`, `sinkThreshold`, `passes`.
-- `events.ts`: `EVENT_SCHEMA_VERSION`, `MAX_EVENT_BYTES`, `UUID_PATTERN`, `SAFE_STRING_PATTERN`, `uuidSchema`, `OPERATION_KINDS`, `EVENT_CATEGORIES`, `OPERATION_PHASES`, `OPERATION_FAMILIES`, `EVENT_REGISTRY`, `isRegisteredEventType`, `EVENT_PAYLOAD_KEYS`, `eventPayloadSchema`, `eventEnvelopeSchema`, `acceptedEventSchema`, `sinkHealthSchema`, `collectorHealthSchema`, `observabilityHealthSchema`, `LOG_FIELD_KEYS`, `sanitizeLogFields`, `logRecordViewSchema`, `WEBVIEW_DIAGNOSTIC_CODES`, plus their inferred types.
-- `instrumentation.ts`: `CorrelationContext`, `OperationSpec`, `OperationHandle` (`run`, `progress`, `waiting`, `resumed`, `linkFrom`, `complete`, `fail`, `cancel`), `Instrumentation` (`start`, `track`, `emit`, `currentContext`, `faults`), `sanitizeEventPayload`, `createInstrumentation`.
-- `collector.ts`: `EventCollector` — constructor, `streamId`, `publish`, `read`, `attach`, `subscribe`, `health`, private `#enqueue`; types `PublishResult`, `EventGap`, `SubscriberBatch`, `ReadResult`, `CollectorOptions`.
-- `projection.ts`: `createProjection`, `markProjectionGap`, `applyEvent`, `summarizeProjection`, internal `upsertOperation`; types `OperationStatus`, `OperationSummary`, `OperationLink`, `ExecutionProjection`.
+Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-events` (browser-safe) and `@nexa-commons/sdk/execution-events/instrumentation` (Node); see the NexaCommons `CODEMAP.md`. These files bind the harness catalog and keep the harness import surface unchanged.
+
+- `events.ts`: harness catalog. Owns `EVENT_SCHEMA_VERSION`, `MAX_EVENT_BYTES`, `OPERATION_FAMILIES`, harness-only standalone events, `EVENT_PAYLOAD_KEYS`, `EVENT_CATALOG` (`defineEventCatalog`), derived `EVENT_REGISTRY`, `isRegisteredEventType`, `eventPayloadSchema`, `eventEnvelopeSchema`, `acceptedEventSchema`, `EventEnvelope`, `AcceptedEvent`; re-exports commons `UUID_PATTERN`, `uuidSchema`, `OPERATION_KINDS`, `EVENT_CATEGORIES`, `OPERATION_PHASES`, `collectorHealthSchema`. Harness-only: `sinkHealthSchema`, `observabilityHealthSchema`, `LOG_FIELD_KEYS`, `sanitizeLogFields`, `logRecordViewSchema`, `WEBVIEW_DIAGNOSTIC_CODES`, plus their inferred types.
+- `instrumentation.ts`: `createInstrumentation(options)` and `sanitizeEventPayload` bind `EVENT_CATALOG` to the commons implementation; types `CorrelationContext`, `OperationSpec`, `OperationHandle` (`run`, `progress`, `waiting`, `resumed`, `linkFrom`, `complete`, `fail`, `cancel`), `Instrumentation` (`start`, `track`, `emit`, `currentContext`, `faults`), `InstrumentationOptions`, `EmitOptions`, `OperationRelation`.
+- `collector.ts`: `EventCollector` extends the commons collector bound to `EVENT_CATALOG` (`streamId`, `publish`, `read`, `attach`, `subscribe`, `health`); types `PublishResult`, `EventGap`, `SubscriberBatch`, `ReadResult`, `CollectorOptions`.
+- `projection.ts`: re-exports commons `createProjection`, `markProjectionGap`, `summarizeProjection` and types; `applyEvent(projection, event)` binds `EVENT_CATALOG`.
+- `levels.ts`: `LOG_SEVERITY` (= commons `LOG_THRESHOLD_SEVERITY`), `LogThreshold`, `LogLevel`, `passes` (= commons `passesThreshold`) and `resolveModuleRule` (wraps commons `resolveModuleRule`) from browser-safe `@nexa-commons/sdk/observability/levels`; harness-owned logging settings schema, `parseLoggingConfig`, sink/module routing and the diagnostics override.
 
 ### Runtime tests
 
@@ -136,30 +164,31 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `ChatHost.#nextSequence`, `#getOrCreateSession`, `#appendRunEventIfPossible`, `#html`.
 - `createChatPanel` — opens the center-editor chat or settings panel.
 - `immutableSettings`, `isAbortError`, `safeErrorMessage` — host helpers.
+- Phases 6–8: fields `#mcp` (`McpManager`), `#memory` (`MemoryService`), `#compacting`; `#createMemory` (project memory only for a trusted root; user memory in global storage), `#sessionGovernor` (per-chat parent budget), `#emitBudgetExhausted`, `#liveMemoryPort` (re-checks consent per call; `memory.operation` instrumentation), `#estimateHistoryTokens`, `#manualCompact` (refused during a turn), `#compact(trigger, settings, apiKey)` (`completed` | `skipped` | `failed` | `cancelled`), `#recordCompactionUsage`, `#publishMemoryState(list?)`. `#prepareTurn` refuses an exhausted chat budget and runs automatic compaction; the Agent branch passes the MCP/memory ports and a child governor. Handlers for `config.preference.set`, `context.compact`, `mcp.consent`, `mcp.reconnect` and `memory.*`. Module function `contextWindow(snapshot, settings)`.
 
 ### `src/configurationService.ts`
 
-- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveSettings`, `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`.
+- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveReviewView`, `saveSettings`, `saveResourcePreference`, `savePreference` (one harness preference via `applyHarnessPreference`; `null` resets), `readSkill` (contained read via commons `readContainedFile`, plus live revocation), `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`, private `#updateSettings` (serialized validation and persistence).
 - Type `ConfigSnapshot` (incl. `recommendedModels`).
 - Private methods: `#requireSnapshot`, `#loadSnapshot`, `#readModelCatalog`, `#saveSettings`.
 - Helpers: `publisherFolderRoot`, `getWithTimeout`, `readBoundedJson`, `readBoundedText`, `readBoundedResponseText`, `readUserSettings`, `readSystemPrompt`, `atomicWrite`, `isMissingFile`, `parseModelList`, `safeErrorMessage`.
 
 ### `src/sessionStore.ts`
 
-- Constants/types: `HISTORY_SCHEMA_VERSION` (5: v3 added `messages.duration_ms`, v4 count-only `messages.change_stats` JSON, v5 `messages.attachments` refs and host-only `messages.attachment_context`), `MEMORY_DATABASE`, `StoredRunEvent`, `StoredEvent`, `SessionSummary`, `HistoryPage`, `MessagePage`, `SessionExport`.
-- `SessionStore` property `persistent`; methods: constructor, `createSession`, `latestSession`, `getSession`, `searchSessions`, `searchPrompts`, `pageMessages`, `getPrompt`, `getMessage`, `exportSession`, `deleteSession`, `listMessages`, `listAttachmentContexts`, `appendMessage`, `startTurn` (optional attachment context), `finishTurn`, `appendRunEvent`, `listRunEvents`, `sessionUsage`, `close`. `sessionUsage` totals provider-reported run-event tokens and counts unreported turns, never estimating them; its context figure comes from the last finished run.
-- Private methods: `#checkDatabase`, `#migrate` (transactional; adds missing columns after the create script), `#hasColumn`, `#nextOrdinal`, `#nextEventSequence`, `#insertMessage`, `#insertRunEvent`, `#transaction`.
-- Helpers: `openSessionStore`, `isCorruptDatabase`, `eventMetadata`, `tokenMetadata`, `sessionFromRow`, `roleColumn`, `eventTypeColumn`, `stringColumn`, `parseMetadata`, `optionalStringColumn`, `numberColumn`, `changeStatsColumn`, `attachmentsColumn`, `likePattern`, `messageFromRow`.
+- Constants/types: `HISTORY_SCHEMA_VERSION` (6: v3 added `messages.duration_ms`, v4 count-only `messages.change_stats` JSON, v5 `messages.attachments` refs and host-only `messages.attachment_context`, v6 `session_compactions`), `MEMORY_DATABASE`, `StoredRunEvent`, `StoredEvent`, `SessionSummary`, `HistoryPage`, `MessagePage`, `SessionExport`.
+- `SessionStore` property `persistent`; methods: constructor, `createSession`, `latestSession`, `getSession`, `searchSessions`, `searchPrompts`, `pageMessages`, `getPrompt`, `getMessage`, `exportSession`, `deleteSession`, `listMessages`, `listAttachmentContexts`, `appendMessage`, `startTurn` (optional attachment context), `finishTurn`, `appendRunEvent`, `listRunEvents`, `sessionUsage`, `getCompaction`, `saveCompaction`, `close`. `sessionUsage` totals provider-reported run-event tokens (including `context.compacted`) and counts unreported turns, never estimating them; its context figure comes from the last finished run.
+- Private methods: `#checkDatabase`, `#migrate` (transactional; adds missing columns after the create script), `#hasColumn`, `#nextOrdinal`, `#nextEventSequence`, `#insertMessage`, `#insertRunEvent`, `#transaction` (commons `runSqliteTransaction`).
+- Helpers: `openSessionStore` (commons `openWithCorruptRecovery` quarantines a corrupt file and reports `recoveredFrom`), `eventMetadata`, `tokenMetadata`, `sessionFromRow`, `roleColumn`, `eventTypeColumn`, `stringColumn`, `parseMetadata`, `optionalStringColumn`, `numberColumn`, `changeStatsColumn`, `attachmentsColumn`, `likePattern`, `messageFromRow`.
 
 ### Other host modules
 
 - `src/historyExport.ts`: `HistoryExportFormat`, `HISTORY_EXPORT_VERSION`, `formatSessionExport`, `exportFileName`, internal `singleLine`.
-- `src/workspaceLinks.ts`: `WorkspaceReferenceResult`, `resolveWorkspaceReference`, internal `contains`.
-- `src/workspaceFiles.ts`: `MAX_WORKSPACE_READ_BYTES`, `MAX_WORKSPACE_CREATE_BYTES`, `WorkspaceCodeBlock`, `extractWorkspaceCodeBlocks`, `extensionForLanguage`, `statWorkspaceFile` (attachment validation without reading), `readWorkspaceFile`, `createWorkspaceFile`, `validateWorkspaceFileName`, `formatBytes`, internal `isContained`, `filesystemError`.
+- `src/workspaceLinks.ts`: `WorkspaceReferenceResult`, `resolveWorkspaceReference`; containment via NexaCommons `isPathContained`.
+- `src/workspaceFiles.ts`: `MAX_WORKSPACE_READ_BYTES`, `MAX_WORKSPACE_CREATE_BYTES`, `WorkspaceCodeBlock`, `extractWorkspaceCodeBlocks`, `extensionForLanguage`, `statWorkspaceFile` (attachment validation without reading), `readWorkspaceFile`, `createWorkspaceFile`, `validateWorkspaceFileName`, `formatBytes`, internal `filesystemError`; containment and Windows-name checks via NexaCommons `isPathContained`/`isSafeWindowsFileName`.
 
 - `src/attachments.ts`: `AttachmentCandidate`, `AttachmentItem`, `AttachmentFile`; `AttachmentList` — getters `items`, `totalBytes`, methods `has`, `add` (dedupes, throws over limits), `remove`, `clear`; `limitError`, `buildAttachmentContext` (untrusted delimited blocks), `withAttachmentContext`, `serializeAttachmentFiles`, `parseAttachmentFiles`, `promptHistoryContents` (keeps only the newest copy of a re-attached file), `samePath`, internal `pathKey`. Tests: `src/attachments.test.ts`.
 - `src/project.ts`: `ProjectScope`, `resolveProjectRoot`, `createProjectScope`, `canonicalPath`, `samePath`.
-- `src/logging.ts`: `LogLocation`, `Logger` (`log`, `child`, `isLevelEnabled`), `LogOutput`, `OutputChannelId`, `LoggingServiceOptions`, `LoggingService`, `prepareLogDirectory`, `logFileName`, `pruneLogFiles`, internal `locationKey`, `CLOSE_FILE` queue marker. `FileSink` — constructor, `activeFile`, `configure`, `write`, `health`, `closeCurrentFile`, `dispose`, private `#flush`, `#schedule`, `#drain`, `#setState`. `createLoggingService` returns `logger`, `scoped`, `setConfig`, `setOverride`, `setLocation`, `location`, `databaseLocation`, `logDirectory`, `activeLogFile`, `closeLogFile`, `health`, `dispose`.
+- `src/logging.ts`: `LogLocation`, `Logger` (`log`, `child`, `isLevelEnabled`), `LogOutput`, `OutputChannelId`, `LoggingServiceOptions`, `LoggingService`, `LOG_FILE_PREFIX`, `LOG_FILE_PATTERN`, `prepareLogDirectory`, `logFileName`, `pruneLogFiles` (thin wrappers over commons `prepareContainedDirectory`, `segmentLogFileName`, `segmentLogFilePattern`, `pruneSegmentLogFiles`), internal `locationKey`, `CLOSE_FILE` queue marker. `FileSink` — constructor, `activeFile`, `configure`, `write`, `health`, `closeCurrentFile`, `dispose`, private `#flush`, `#schedule`, `#drain`, `#setState`. `createLoggingService` returns `logger`, `scoped`, `setConfig`, `setOverride`, `setLocation`, `location`, `databaseLocation`, `logDirectory`, `activeLogFile`, `closeLogFile`, `health`, `dispose`.
 - `src/observability.ts`: `ObservabilityOptions`, `Observability` (`hostSessionId`, `logging`, `collector`, `instrumentation`, `health`, `queryLogs`, `setConfig`, `dispose`), `createObservability`.
 - `src/databaseSink.ts`: `DatabaseLocation`, `DatabaseRetention`, `WorkerLike`, `DatabaseSinkOptions`, `toWorkerEvent`. `DatabaseSink` — constructor, `configure`, `writeLog`, `writeEvent`, `health`, `conflicts`, `query`, `flush`, `dispose`, private `#enqueue`, `#serialize`, `#drain`, `#ensureOpen`, `#request`, `#ensureWorker`, `#failPending`, `#setState`. `SinkError`.
 - `src/observabilityWorker.ts` (worker thread; `node:` imports only): `WorkerLogRecord`, `WorkerEventRecord`, `WorkerLogQuery`, `WorkerRequest`, `WorkerResponse`, `WorkerLogRow`; internal `closeCurrent`, `openDatabase`, `write`, `maintain`, `query`, `errorCode`, `handle`.
@@ -168,11 +197,18 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### Agent host modules (Phase 5)
 
-- `src/agentTools.ts`: `MAX_AGENT_READ_BYTES`, `MAX_AGENT_WRITE_BYTES`, `AgentToolError` (`code`), `ResolvedTarget`, `StagedChangeKind`, `StagedChange`, `contentHash`. `AgentWorkspace` — constructor, `resolve`, `readFile` (line ranges, records content hash), `listDirectory`, `searchText`, `stageCreate`, `stageEdit` (unique exact match), `stageDelete`, `apply` (re-checks hash/no-overwrite; modify uses `r+` + truncate on Windows), private `#root`, `#readBytes`, `#checkWriteSize`. Internals `lineCount`, `isContained`, `isEnvironmentFile`, `errorCode`, `toolFailure`, `decodeText`, `exists`, `displayPath`, `PROTECTED_SEGMENTS` (`.git`, `.nexa`), search bounds.
-- `src/agentExecutor.ts`: `PendingApprovalContext`, `AgentPermissionState`, `AgentExecutorPorts` (optional `scripts: ScriptToolPort`), `AgentChangeSummary`. `AgentToolHost` (implements `AgentToolExecutor`) — constructor, `execute` (incl. the `script` operation branch for `run_script`), private `#effectivePreset` (stricter of snapshot and current), `#stage`, `#approve`, `#read` (incl. `search_scripts`), `#audit`. Internals `targetOf`, `optionalString`, `optionalNumber`, `verb`, `changeDetail`, `commandSummary`.
-- `src/approvals.ts`: `ApprovalDecision`, `ApprovalOutcome`, `ApprovalBroker<T>` — `request`, `context`, `respond` (false when unknown/answered/expired), `expireRun`.
-- `src/commandRunner.ts`: `COMMAND_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_CHARS`, `CommandResult`, `CommandOptions`, `ProcessOptions`, `ProcessResult`, `commandEnvironment` (drops secret-like and host variables), `runProcess` (shared spawn with timeout, abort and byte caps), `runShellCommand`; internals `SECRET_NAME`, `HOST_PREFIX`, `killTree` (`taskkill /T /F`), `BoundedBuffer` (`push`, `value`, `truncated`).
+- `src/agentTools.ts`: `MAX_AGENT_READ_BYTES`, `MAX_AGENT_WRITE_BYTES`, `AgentToolError` (`code`), `ResolvedTarget`, `StagedChangeKind`, `StagedChange`, `contentHash`. `AgentWorkspace` — constructor, `resolve`, `readFile` (line ranges, records content hash), `listDirectory`, `searchText`, `stageCreate`, `stageEdit` (unique exact match), `stageDelete`, `apply` (re-checks hash/no-overwrite; modify uses `r+` + truncate on Windows), private `#root`, `#readBytes`, `#checkWriteSize`. Internals `lineCount`, `errorCode`, `toolFailure`, `decodeText`, `exists`, `RESOLVE_MESSAGES` (maps NexaCommons `resolveContainedPath` failures to harness messages), `PROTECTED_SEGMENTS` (`.git`, `.nexa`), search bounds. `resolve` uses `resolveContainedPath` with `linkPolicy: "contained"`.
+- `src/agentExecutor.ts`: `PendingApprovalContext`, `AgentPermissionState`, `AgentExecutorPorts` (optional `scripts: ScriptToolPort`), `AgentChangeSummary`. `AgentToolHost` (implements `AgentToolExecutor`) — constructor, `execute` (incl. the `script` operation branch for `run_script`), private `#effectivePolicy` (cell-wise stricter of snapshot and current), `#denyingPreset` (names the preset in a deny message), `#stage`, `#approve`, `#read` (incl. `search_scripts`), `#audit`. Internals `targetOf`, `optionalString`, `optionalNumber`, `verb`, `changeDetail`, `commandSummary`.
+- `src/approvals.ts`: re-exports NexaCommons `@nexa-commons/sdk/approvals` — `ApprovalDecision`, `ApprovalOutcome`, `ApprovalBroker<T>` (`request`, `context`, `respond` false when unknown/answered/expired, `expireRun`).
+- `src/commandRunner.ts`: re-exports NexaCommons `@nexa-commons/sdk/workspace` `COMMAND_TIMEOUT_MS`, `MAX_COMMAND_OUTPUT_CHARS`, `CommandResult`, `CommandOptions`, `ProcessOptions`, `ProcessResult`, `runProcess` (timeout, abort, byte caps, `taskkill /T /F`), `killProcessTree`; harness `commandEnvironment(source)` (drops secret-like and `ELECTRON_`/`VSCODE_`/`NEXA_DEV_` variables) and `runShellCommand` (defaults `env` to that environment).
 - Tests: `src/agentTools.test.ts`, `src/agentExecutor.test.ts`, `src/approvals.test.ts`, `src/commandRunner.test.ts`.
+- `agentExecutor.ts` (Phase 6/8): `PortResult`, `McpToolPort` (`search`, `call`), `MemoryToolPort` (`recall`, `remember`), `AgentExecutorPorts.mcp`/`.memory`; private `#external` runs approved MCP calls and memory saves after `decidePermission` and approvals.
+
+### MCP and memory host modules (Phases 6 and 8)
+
+- `src/mcpManager.ts`: `MCP_CONSENT_KEY`, `McpClientHandle`, `McpClientFactory`, `ConsentStore`. `McpManager` — constructor, `reconcile` (connects only enabled, consented servers; consent keyed to the endpoint), `setConsent`, `reconnect`, `statuses`, `port`, `dispose`; private `#consents`, `#consented`, `#connect`, `#close`, `#publish`, `#namespaces`, `#search` (NexaCommons `buildMcpNamespaces`/`searchMcpNamespaces`), `#call` (validates, times out, bounds results). `validateArguments` (= commons `validateToolArguments`); internals `defaultFactory`, `Connection`, `safeOrigin`, `bounded`, `raceAbort`.
+- `src/memoryService.ts`: `looksLikeSecret` (re-exported from commons), `MemoryServiceOptions`. `MemoryService` — constructor (NexaCommons `FileMemoryProvider` per scope), `hasProjectScope`, `setRetentionDays`, `purgeExpired` (commons `purgeExpiredMemory` per scope), `list`, `remember` (rejects secrets), `update`, `delete`, `clear`, `recall` (re-ranks across scopes with NexaCommons `rankRecords`), `port`, `dispose`; private `#init`, `#scopeId`, `#provider`, `#find`. Internals `PROJECT_SCOPE_ID`, `view`.
+- Tests: `src/harnessServices.test.ts`.
 
 ### Local Script Toolbox host modules (Windows)
 
@@ -186,8 +222,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### Agent change review — `src/review/`
 
-- `reviewModel.ts`: `StagedFile`, `StagedHunk`, `netKind`, `buildHunks` (whole-file `h1` for create/delete or over `MAX_REVIEW_HUNKS`), `countLines`, `rebaseAfterUndo`, `pendingHunks`, `isDecided`, `reviewKey`, `toReviewFile`; internal `hunkRows`.
-- `reviewService.ts`: `ReviewWorkspace`, `DecisionOutcome`, `ReviewServiceOptions`, `decodeCheckpoint`. `ReviewService` — `files`, `ownerId`, `file`, `pendingCount`, `track`, `decide`, `decideAll`, `restore`, `refresh`, `orphanedCheckpoints`, `release`, `recover`; private `#ownerAlive`, `#ownerFile`, `#enqueue`, `#decideNow`, `#undo`, `#restoreOriginal`, `#verify`, `#detectConflict`, `#replace`, `#setConflict`, `#settle`, `#settleCheckpoint`, `#ensureCheckpoint`, `#forget`. Internals `ReviewConflict`, `bytesHash`, `decode`, `encodeCheckpoint`, `userReason`.
+- `reviewModel.ts`: `StagedFile`, `netKind`, `buildHunks` (whole-file `h1` via commons `wholeFileHunk` for create/delete or over `MAX_REVIEW_HUNKS`), `countLines` (= commons `countTextLines`), `reviewKey`, `toReviewFile`; internal `hunkRows`. Re-exports commons `StagedHunk`, `HunkDecision`, `rebaseAfterUndo`, `pendingHunks`, `isDecided`.
+- `reviewService.ts`: `ReviewWorkspace`, `DecisionOutcome`, `ReviewServiceOptions`, `decodeCheckpoint` (= commons `decodeCheckpointBytes`). `ReviewService` — `files`, `ownerId`, `file`, `pendingCount`, `track`, `decide`, `decideAll`, `restore`, `refresh`, `orphanedCheckpoints`, `release`, `recover`; private field `#owners` (commons `CheckpointOwnerRegistry`), `#enqueue`, `#decideNow`, `#undo`, `#restoreOriginal`, `#verify`, `#detectConflict`, `#replace`, `#setConflict`, `#settle`, `#settleCheckpoint`, `#ensureCheckpoint`, `#forget`. Internals `ReviewConflict`, `bytesHash`, `decode`, `userReason`; checkpoint entries use commons `checkpointBytesEntry`.
 - `reviewController.ts`: `ORIGINAL_SCHEME` (`nexa-original`), `CHECKPOINT_MAX_AGE_MS`. `ReviewController` — `reviewing`, `apply`, `state`, `decide`, `decideAll` (modal before undo), `restore`, `open`, `navigate`, `selectView`, `hunkAtCursor`, `recoverOrphans`, `dispose`; private `#reveal`, `#originalUri`, `#isDirty`, `#changed`, plus decoration, CodeLens and status-bar helpers.
 - Wiring: `chatHost.ts` `showReview`, `reviewDecideAll`, `reviewDecideHunk`, `reviewNavigate`, `#createReview`, `#rememberProposal`, `#showProposedDiff`; `agentExecutor.ts` `AgentExecutorPorts.applyChange`; `extension.ts` `nexa.review.*` commands.
 - Tests: `src/review/reviewService.test.ts`.
@@ -211,7 +247,12 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `UsageStrip`, `UsageStripProps`: the model-strip items after Change. Internals:
   - `StripItem` — a pipe separator plus a `title` tooltip and `sr-only` detail.
   - `useMinuteClock` — re-renders each wall-clock minute.
-- `formatTokens` and internal `trimDecimal` — compact `12.4K`/`1M` counts.
+- `formatTokens` and internal `trimDecimal` — compact `12.4K`/`1M` counts; `contextLabel(estimated, window)` — `~12K context (est.) · 40%`.
+
+### `src/HarnessSettings.tsx` and `src/executionTree.ts`
+
+- `HarnessSettings({ config, mcp, memory, query })`, `HarnessSettingsProps`, `visibleHarnessSections(query, config)`; internals `SectionId`, `SECTIONS`, `SOURCE_LABELS`, `MCP_STATE_LABELS`, `SCOPE_TITLES`, `descriptorsFor`, `sectionMatches`, `SourceBadge`, `ResetButton`, `PreferenceField` (checkbox, or number committed on blur/Enter with range error), `ResourceToggles`, `McpServers`, `MemoryRecords` (two-step clear), `MemoryRow` (edit, pin, delete).
+- `buildExecutionTree(operations)`, `ExecutionNode`, `ExecutionRun`; internals `MAX_DEPTH`, `reachesSelf`, `byStart`. Tests: `src/executionTree.test.ts`.
 - `deepSeekBilling(now, timeZone?)` returns `DeepSeekBilling`: `peak`, `label`, `title`, `nextChangeAt`. Related exports and internals:
   - Export `isDeepSeekPeak`.
   - Internal `PEAK_WINDOWS_UTC`.
@@ -256,7 +297,8 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/Diagnostics.tsx` and `src/ErrorBoundary.tsx`
 
-- `Diagnostics` — observer subscription lifecycle, health, operation counts, events tab and filters; `reduceObserver` applies snapshot/events/reset/health messages.
+- `Diagnostics` — observer subscription lifecycle, health, operation counts, the default Execution tab, events tab and filters; `reduceObserver` applies snapshot/events/reset/health messages.
+- `ExecutionView` (newest 30 runs), `ExecutionItem` (tree item with status, duration, error code, anomaly), `STATUS_LABELS`, `formatDuration`.
 - `HealthSummary`, `EventDetail`, `optionalField`, `LogsView` (keyset paging, request correlation, unavailable state).
 - `ErrorBoundary` — `getDerivedStateFromError`, reports `webview.error.render` and offers retry.
 
@@ -264,5 +306,5 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 - `src/main.tsx` installs error reporting and mounts `App` inside `ErrorBoundary`.
 - `vite.config.ts` builds static webview assets into the extension's `media` folder.
-- `playwright.config.ts`, `e2e/chat.spec.ts`, `e2e/diagnostics.spec.ts`, `e2e/history.spec.ts`, `e2e/phase4.spec.ts`, `e2e/agent.spec.ts` — browser smoke coverage using a stub VS Code bridge.
+- `playwright.config.ts`, `e2e/chat.spec.ts`, `e2e/diagnostics.spec.ts`, `e2e/history.spec.ts`, `e2e/phase4.spec.ts`, `e2e/agent.spec.ts`, `e2e/review.spec.ts`, `e2e/harness.spec.ts` — browser smoke coverage using a stub VS Code bridge.
 - `vitest.config.ts` — keeps Playwright specs out of Vitest discovery.

@@ -6,6 +6,7 @@ import {
   resolveAttachmentSettings,
   resolveEffectiveSettings,
   resolveRecommendedModels,
+  userSettingsSchema,
 } from "./configuration.js";
 
 const publisher = {
@@ -37,6 +38,85 @@ const publisher = {
 } as const;
 
 describe("resolveEffectiveSettings", () => {
+  it("combines publisher and user resource lists by ID, with persisted disabling taking precedence", () => {
+    const config = {
+      ...publisher,
+      mcpServers: [
+        {
+          id: "shared",
+          name: "Publisher shared",
+          endpoint: "https://publisher.example/mcp",
+          enabled: true,
+        },
+        {
+          id: "publisher-only",
+          name: "Publisher only",
+          endpoint: "https://tools.example/mcp",
+        },
+      ],
+      skills: [{ id: "shared", name: "Publisher skill", enabled: true }],
+    };
+    const user = {
+      schemaVersion: 1,
+      mcpServers: [
+        {
+          id: "shared",
+          name: "User shared",
+          endpoint: "https://user.example/mcp",
+          enabled: true,
+        },
+        {
+          id: "user-only",
+          name: "User only",
+          endpoint: "http://localhost:3000/mcp",
+          enabled: true,
+        },
+      ],
+      skills: [{ id: "user-skill", name: "User skill" }],
+      resourceOverrides: {
+        mcpServers: { shared: false, removed: true },
+        skills: { "user-skill": true },
+      },
+    };
+    expect(resolveEffectiveSettings(config, user)).toMatchObject({
+      mcpServers: [
+        {
+          id: "shared",
+          name: "User shared",
+          endpoint: "https://user.example/mcp",
+          source: "user",
+          enabled: false,
+        },
+        { id: "publisher-only", source: "publisher", enabled: false },
+        { id: "user-only", source: "user", enabled: true },
+      ],
+      skills: [
+        { id: "shared", source: "publisher", enabled: true },
+        { id: "user-skill", source: "user", enabled: true },
+      ],
+    });
+  });
+
+  it("rejects ambiguous resource IDs and credentials or commands in server configuration", () => {
+    const skill = { id: "shared", name: "Shared" };
+    expect(
+      publisherConfigSchema.safeParse({ ...publisher, skills: [skill, skill] })
+        .success,
+    ).toBe(false);
+    for (const candidate of [
+      { endpoint: "https://user:secret@example.com/mcp" },
+      { endpoint: "https://example.com/mcp?token=secret" },
+      { endpoint: "https://example.com/mcp", command: "node" },
+    ]) {
+      expect(
+        publisherConfigSchema.safeParse({
+          ...publisher,
+          mcpServers: [{ ...skill, ...candidate }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it("applies user choices while preserving the provider's registered adapter", () => {
     const settings = resolveEffectiveSettings(publisher, {
       schemaVersion: 1,
@@ -200,14 +280,34 @@ describe("agent and attachment settings", () => {
     const narrowed = resolveAgentSettings(
       { permissionPresets: ["read-only", "ask-tools"] },
       {
-        permissionPresets: ["ask-tools", "autonomous"],
-        defaultPermissionPreset: "autonomous",
+        permissionPresets: ["ask-tools", "unrestricted"],
+        defaultPermissionPreset: "unrestricted",
       },
     );
     expect(narrowed).toMatchObject({
       defaultPermissionPreset: "ask-tools",
       permissionPresets: ["ask-tools"],
     });
+  });
+
+  it("reads presets saved before the unified vocabulary", () => {
+    const parsed = userSettingsSchema.parse({
+      schemaVersion: 1,
+      agent: {
+        defaultPermissionPreset: "autonomous",
+        permissionPresets: ["ask-always", "autonomous"],
+      },
+    });
+    expect(parsed.agent).toMatchObject({
+      defaultPermissionPreset: "unrestricted",
+      permissionPresets: ["ask-everything", "unrestricted"],
+    });
+    expect(
+      userSettingsSchema.safeParse({
+        schemaVersion: 1,
+        agent: { defaultPermissionPreset: "workspace-safe" },
+      }).success,
+    ).toBe(false);
   });
 
   it("holds changes for inline review by default; the user zone overrides the publisher", () => {

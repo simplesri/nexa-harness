@@ -1,3 +1,15 @@
+import {
+  decidePermission as decideUnified,
+  normalizePermissionPreset,
+  PERMISSION_PRESET_LABELS as UNIFIED_LABELS,
+  presetPolicy,
+  SESSION_ONLY_PRESETS as UNIFIED_SESSION_ONLY,
+  stricterPolicy,
+  type PermissionPolicy,
+} from "@nexa-commons/sdk/permissions";
+
+export type { PermissionPolicy } from "@nexa-commons/sdk/permissions";
+
 export const TOOL_OPERATIONS = [
   "read",
   "create",
@@ -7,62 +19,47 @@ export const TOOL_OPERATIONS = [
   "script",
   "network",
   "mcp",
+  "memory",
 ] as const;
 export type ToolOperation = (typeof TOOL_OPERATIONS)[number];
 
+/** The unified presets this harness offers, strictest first. */
 export const PERMISSION_PRESETS = [
   "read-only",
-  "ask-always",
+  "ask-everything",
   "ask-tools",
   "auto-edit",
   "session-unrestricted",
-  "autonomous",
+  "unrestricted",
 ] as const;
 export type PermissionPreset = (typeof PERMISSION_PRESETS)[number];
 export const DEFAULT_PERMISSION_PRESET: PermissionPreset = "ask-tools";
 
 export const PERMISSION_PRESET_LABELS: Readonly<
   Record<PermissionPreset, string>
-> = {
-  "read-only": "Read-only",
-  "ask-always": "Ask every time",
-  "ask-tools": "Ask to run tools",
-  "auto-edit": "Auto-edit files",
-  "session-unrestricted": "Unrestricted in session",
-  autonomous: "Fully autonomous",
-};
+> = Object.fromEntries(
+  PERMISSION_PRESETS.map((preset) => [preset, UNIFIED_LABELS[preset]]),
+) as Record<PermissionPreset, string>;
 
 export const PERMISSION_PRESET_DESCRIPTIONS: Readonly<
   Record<PermissionPreset, string>
 > = {
   "read-only": "The agent may read project files; every change is blocked.",
-  "ask-always": "Asks before every tool call, including file reads.",
+  "ask-everything": "Asks before every tool call, including file reads.",
   "ask-tools":
     "Reads freely; asks before creating, editing or deleting files and running commands.",
   "auto-edit":
     "Creates and edits files without asking; asks before deletes and commands.",
   "session-unrestricted":
     "Runs every tool without asking for this chat only; a new chat returns to the default.",
-  autonomous:
+  unrestricted:
     "Runs every tool, including commands and publisher scripts, without asking. Commands are not sandboxed.",
 };
 
 /** Presets that apply to the current chat only and are never persisted. */
-export const SESSION_ONLY_PRESETS: ReadonlySet<PermissionPreset> = new Set([
-  "session-unrestricted",
-]);
-
-/** Ordering used to apply the stricter of a turn snapshot and the live preset. */
-export const PERMISSION_PRESET_STRICTNESS: Readonly<
-  Record<PermissionPreset, number>
-> = {
-  "read-only": 0,
-  "ask-always": 1,
-  "ask-tools": 2,
-  "auto-edit": 3,
-  "session-unrestricted": 4,
-  autonomous: 4,
-};
+export const SESSION_ONLY_PRESETS: ReadonlySet<PermissionPreset> = new Set(
+  PERMISSION_PRESETS.filter((preset) => UNIFIED_SESSION_ONLY.has(preset)),
+);
 
 /** Operations "Allow for this chat" may upgrade from ask to allow. */
 export const GRANTABLE_OPERATIONS = [
@@ -72,76 +69,43 @@ export const GRANTABLE_OPERATIONS = [
   "delete",
   "terminal",
   "script",
+  "mcp",
+  "memory",
 ] as const;
 export type GrantableOperation = (typeof GRANTABLE_OPERATIONS)[number];
+const GRANTABLE: ReadonlySet<ToolOperation> = new Set(GRANTABLE_OPERATIONS);
 
 export type PermissionDecision = "allow" | "ask" | "deny";
 
-const ALLOW_WORKSPACE_TOOLS: Readonly<
-  Record<ToolOperation, PermissionDecision>
-> = {
-  read: "allow",
-  create: "allow",
-  modify: "allow",
-  delete: "allow",
-  terminal: "allow",
-  script: "allow",
-  // No network or MCP tools exist yet; they stay blocked until enforced at their boundary.
+/**
+ * Capability floor: no network tool exists, and every path is contained to the
+ * project, so both stay denied until enforced at their own boundary.
+ */
+export const HARNESS_PERMISSION_FLOOR: Partial<PermissionPolicy> = {
   network: "deny",
-  mcp: "deny",
+  "outside-workspace": "deny",
 };
 
-const PRESET_POLICY: Readonly<
-  Record<PermissionPreset, Readonly<Record<ToolOperation, PermissionDecision>>>
-> = {
-  "read-only": {
-    read: "allow",
-    create: "deny",
-    modify: "deny",
-    delete: "deny",
-    terminal: "deny",
-    script: "deny",
-    network: "deny",
-    mcp: "deny",
-  },
-  "ask-always": {
-    read: "ask",
-    create: "ask",
-    modify: "ask",
-    delete: "ask",
-    terminal: "ask",
-    script: "ask",
-    network: "deny",
-    mcp: "deny",
-  },
-  "ask-tools": {
-    read: "allow",
-    create: "ask",
-    modify: "ask",
-    delete: "ask",
-    terminal: "ask",
-    script: "ask",
-    network: "deny",
-    mcp: "deny",
-  },
-  "auto-edit": {
-    read: "allow",
-    create: "allow",
-    modify: "allow",
-    delete: "ask",
-    terminal: "ask",
-    script: "ask",
-    network: "deny",
-    mcp: "deny",
-  },
-  "session-unrestricted": ALLOW_WORKSPACE_TOOLS,
-  autonomous: ALLOW_WORKSPACE_TOOLS,
-};
+/** The unified policy for a preset under this harness's floor; `propose` becomes `ask`. */
+export function permissionPolicy(preset: PermissionPreset): PermissionPolicy {
+  return presetPolicy(preset, {
+    floor: HARNESS_PERMISSION_FLOOR,
+    proposeAs: "ask",
+  });
+}
+
+/** Cell-wise stricter of a turn snapshot and the live preset. */
+export function effectivePermissionPolicy(
+  a: PermissionPreset,
+  b: PermissionPreset,
+): PermissionPolicy {
+  return stricterPolicy(permissionPolicy(a), permissionPolicy(b));
+}
 
 export function isGrantableOperation(
   operation: ToolOperation,
 ): operation is GrantableOperation {
-  return (GRANTABLE_OPERATIONS as readonly string[]).includes(operation);
+  return GRANTABLE.has(operation);
 }
 
 /**
@@ -150,40 +114,26 @@ export function isGrantableOperation(
  * `allow` back into `ask`.
  */
 export function decidePermission(
-  preset: PermissionPreset,
+  preset: PermissionPreset | PermissionPolicy,
   operation: ToolOperation,
   sessionGrants: ReadonlySet<GrantableOperation>,
   confirmRequested = false,
 ): PermissionDecision {
-  const base = PRESET_POLICY[preset][operation];
-  if (base === "deny") return "deny";
-  if (confirmRequested) return "ask";
-  if (
-    base === "ask" &&
-    isGrantableOperation(operation) &&
-    sessionGrants.has(operation)
-  ) {
-    return "allow";
-  }
-  return base;
+  const policy = typeof preset === "string" ? permissionPolicy(preset) : preset;
+  const decision = decideUnified(policy, operation, {
+    grants: sessionGrants,
+    grantable: GRANTABLE,
+    confirmRequested,
+  });
+  return decision === "propose" ? "ask" : decision;
 }
 
-/** Returns the stricter of two presets. */
-export function stricterPreset(
-  a: PermissionPreset,
-  b: PermissionPreset,
-): PermissionPreset {
-  return PERMISSION_PRESET_STRICTNESS[a] <= PERMISSION_PRESET_STRICTNESS[b]
-    ? a
-    : b;
-}
-
-/** Maps presets stored by earlier versions to their current identifiers. */
+/** Maps presets stored by earlier versions to the unified identifiers this harness offers. */
 export function migratePermissionPreset(
   value: unknown,
 ): PermissionPreset | undefined {
-  if (value === "ask") return "ask-tools";
-  return isPermissionPreset(value) ? value : undefined;
+  const unified = normalizePermissionPreset(value);
+  return isPermissionPreset(unified) ? unified : undefined;
 }
 
 export function isPermissionPreset(value: unknown): value is PermissionPreset {

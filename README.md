@@ -4,9 +4,36 @@ Nexa Harness is a Windows-first VS Code coding-assistant extension with an appli
 
 ## Current implementation
 
-The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, host-owned project-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. Phase 5 adds **Agent** mode: model-invoked workspace tools with permission presets, exact-action approvals, native diffs, a reviewable **Changes** tab with per-change keep/undo and verified rollback, Problems diagnostics and approved terminal commands. MCP, skills, cloud observability, memory providers, Supervisor/Advisor surfaces, and voice remain future work.
+The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, host-owned project-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. Phase 5 adds **Agent** mode: model-invoked workspace tools with permission presets, exact-action approvals, native diffs, a reviewable **Changes** tab with per-change keep/undo and verified rollback, Problems diagnostics and approved terminal commands. Phase 6 adds MCP connections with per-endpoint consent, skill guidance, context estimates and compaction; Phase 7 adds per-turn and per-chat budgets and an **Execution** tree in Diagnostics; Phase 8 adds optional local project/user memory. Cloud observability, cloud memory providers, knowledge retrieval, React Flow graphs, Supervisor/Advisor surfaces and voice are not implemented here.
 
 Publisher configuration is a hard first-install prerequisite. The `nexa-harness` namespace is authored in `publisher-config-mgmt\apps\nexa-harness` (`templates\app-config\app-config.json` and `templates\prompts\assistant.md`). Publish a change by bumping its `version.txt` and running `publish.bat`; it is served from `https://flex-coding-agent-config.sriyell.workers.dev/config/nexa-harness/`. Existing valid cached configuration can be used offline.
+
+### MCP and skill preferences
+
+The publisher can define `mcpServers` (`id`, `name`, `endpoint`, optional `enabled`) and `skills` (`id`, `name`, optional `enabled`) in `app-config.json`. The same lists are accepted in `user\settings.json`: a matching user ID replaces the publisher definition; other IDs are combined. Settings toggles write only `resourceOverrides` to the user file. Entries default to off. Endpoints must be HTTPS or HTTP on loopback; credentials and launch commands are not supported in these entries.
+
+For skills, put guidance in `skills\<id>\SKILL.md` in the same zone as its definition (under the app directory for publisher skills, or under `user` for personal skills). In Agent mode the model can list enabled skills and request just the guidance it needs. Disabling a skill stops later reads, including in an active turn. Skill guidance does not run scripts or grant permissions.
+
+### MCP servers
+
+An enabled MCP server is not contacted until you click **Allow connection** in **Settings → MCP servers**. That permission is stored per endpoint, so a publisher endpoint change asks again; **Revoke permission** disconnects immediately. Each server row shows its state (needs permission, connecting, connected with its tool count, failed with a safe reason and **Reconnect**), its origin and whether it came from the publisher or your file. In Agent mode the model first searches the connected servers' tools (`mcp_search_tools`, a read) and then calls one (`mcp_call_tool`), which follows the MCP column of the permission table below. Arguments are checked against the tool's input schema, calls time out after **MCP call timeout** and results are bounded. Only Streamable HTTP servers are supported; stdio servers, authentication headers and secrets are not. The NexaCommons HTTP transport currently follows HTTP redirects, so allow only endpoints you trust.
+
+### Harness settings: context, budgets and memory
+
+**Settings** groups these as **Context**, **Budgets**, **MCP servers**, **Skills** and **Memory**, searchable with the rest. Each value shows whether it comes from **Default**, **Publisher** or **Your setting**; editing writes only that key to `user\settings.json`, and **Reset** removes your override. Changes apply from the next turn. Values outside the allowed range are rejected in the field and again by the host.
+
+| Section | Keys (`user\settings.json`)                                                                       |
+| ------- | ------------------------------------------------------------------------------------------------- |
+| Context | `context.autoCompact`, `context.compactThresholdPercent`, `context.keepRecentMessages`            |
+| Budgets | `budget.maxTurnSeconds`, `budget.maxToolCalls`, `budget.maxTurnTokens`, `budget.maxSessionTokens` |
+| Memory  | `memory.enabled` (your consent; user file only), `memory.retentionDays`, `memory.recallResults`   |
+| MCP     | `mcp.callTimeoutSeconds`                                                                          |
+
+The publisher can set the same keys (except `memory.enabled`) plus `memory.available: false` to turn memory off for the app. The publisher config schema is strict, so add these sections to the published `app-config.json` only after users have an extension build that includes them.
+
+- **Context and compaction.** The model strip shows `~N context (est.) · P%` when the model's context window is known; it is a character-based estimate, labelled as such. **Compact** (or automatic compaction before a turn once the threshold is reached) asks the selected model to summarize older messages, keeping the newest messages verbatim. The summary replaces those messages in later prompts only; the full history stays in History. Compaction uses tokens, which are counted in the chat total. It never runs during a turn, and a failure leaves the conversation unchanged and is reported. Automatic compaction is skipped when the model has no declared context window.
+- **Budgets.** An Agent turn stops cleanly at its time, tool-call or token limit and says which. All turns and compactions in a chat share the per-chat token budget; when it is used up, start a new chat or raise the limit. Budgets count provider-reported tokens only; requests that report no usage are counted separately, and cost is shown as unknown rather than zero.
+- **Memory.** Off by default. With **Use local memory** on, Agent can recall saved project or user memories (cited with ID, scope and date) and, subject to approval, save new ones. Project memory lives in `<project>\.nexa\data\memory` (trusted workspaces only); user memory lives in the extension's global storage. Nothing is uploaded. Content that looks like a credential is refused. In Settings you can list, edit, pin, delete or clear memories by scope (clearing asks twice). Unpinned memories older than the retention period are deleted. Turning memory off stops recall and saving immediately; existing records stay until you delete them.
 
 ## Development
 
@@ -26,7 +53,7 @@ Install Playwright's Chromium browser once before running the browser smoke test
 pnpm --filter @nexa-harness/webview exec playwright install chromium
 ```
 
-To exercise the extension manually, open this repository in VS Code and press **F5** to start an Extension Development Host (the workspace launch configuration builds the extension first). Configure and publish the `nexa-harness` publisher namespace first, then use **Nexa: Set Provider API Key**. The key is stored in VS Code SecretStorage; do not add it to publisher or user configuration files.
+To exercise the extension manually, open this repository in VS Code and press **F5** to start an Extension Development Host. Every F5 first runs the `pnpm: build` task (`pnpm build`: runtime, webview into `apps/vscode-extension/media`, then the extension bundle), so the host always loads current code. The build also loads the bundled extension with a stub `vscode` module and fails if it cannot load, so a broken bundle stops F5 instead of failing activation. Reloading only the Development Host window (**Ctrl+R**) does not rebuild; after code changes, stop the session and press F5 again. **Ctrl+Shift+B** runs the same build without launching. Configure and publish the `nexa-harness` publisher namespace first, then use **Nexa: Set Provider API Key**. The key is stored in VS Code SecretStorage; do not add it to publisher or user configuration files.
 
 Phase 4 F5 checks: choose **Ask** and **Plan** in either chat view and verify the mode stays synchronized in the other; use the paperclip (**Attach files**) button to select project files and confirm they appear as blue chips above the prompt (the prompt text is unchanged); ask for a Mermaid diagram and a fenced code sample; after the response is saved, use the matching **Create … file** action, enter a root-level `.mmd` or source filename, and inspect the modal before approving. Cancel once and verify no file is created; approve a new name and verify it opens in the editor. Try an existing name and an unsafe extension/path and verify creation is refused without changing any existing file. The file picker and generated-file actions require a trusted workspace. Attached file content is read and sent to the configured model only when you press **Send**.
 
@@ -66,17 +93,19 @@ Agent mode lets the model call workspace tools: read, list and search files, rea
 
 Choose what Agent may do without asking from the permissions dropdown next to the mode:
 
-| Preset                         | Read  | Create / Edit | Delete  | Terminal | Network / MCP |
-| ------------------------------ | ----- | ------------- | ------- | -------- | ------------- |
-| **Read-only**                  | allow | blocked       | blocked | blocked  | blocked       |
-| **Ask every time**             | ask   | ask           | ask     | ask      | blocked       |
-| **Ask to run tools** (default) | allow | ask           | ask     | ask      | blocked       |
-| **Auto-edit files**            | allow | allow         | ask     | ask      | blocked       |
-| **Unrestricted in session**    | allow | allow         | allow   | allow    | blocked       |
-| **Fully autonomous**           | allow | allow         | allow   | allow    | blocked       |
+| Preset                         | Read  | Create / Edit | Delete  | Terminal | MCP call | Save memory | Network |
+| ------------------------------ | ----- | ------------- | ------- | -------- | -------- | ----------- | ------- |
+| **Read-only**                  | allow | blocked       | blocked | blocked  | blocked  | blocked     | blocked |
+| **Ask every time**             | ask   | ask           | ask     | ask      | ask      | ask         | blocked |
+| **Ask to run tools** (default) | allow | ask           | ask     | ask      | ask      | ask         | blocked |
+| **Auto-edit files**            | allow | allow         | ask     | ask      | ask      | allow       | blocked |
+| **Unrestricted in session**    | allow | allow         | allow   | allow    | allow    | allow       | blocked |
+| **Unrestricted**               | allow | allow         | allow   | allow    | allow    | allow       | blocked |
 
-- The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. A preset stored by an earlier version as "Ask before changes" migrates to **Ask to run tools**.
-- Under **Unrestricted in session** and **Fully autonomous**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.
+MCP search and memory recall count as reads. MCP tools are offered only when a server is enabled **and** you allowed its connection in Settings; memory tools only when you turned memory on.
+
+- The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. Preset names are shared with Flex Chat through NexaCommons (`@nexa-commons/sdk/permissions`). Identifiers stored by earlier versions migrate automatically: "Ask before changes" (`ask`) → **Ask to run tools**, `ask-always` → **Ask every time**, `autonomous` (formerly "Fully autonomous") → **Unrestricted**. This applies to saved defaults and configuration files.
+- Under **Unrestricted in session** and **Unrestricted**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.
 - The model can still ask for confirmation of a specific risky action; that always shows an approval (without **Allow for chat**) even when the preset would allow it.
 
 - Each action appears as a card in the reply. A card that needs approval offers **View diff** (native VS Code diff of the exact proposed content, opened in the active editor group even from the sidebar), **Approve**, **Allow for chat** and **Reject**. Nothing runs without a click; cancelling or finishing the turn expires pending approvals. After a file action succeeds, its card offers **Review change** while it is awaiting review.

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  agentToolDefinitions,
   runAgentLoop,
   type AgentToolExecutor,
   type ValidatedToolCall,
@@ -10,10 +11,11 @@ import type {
   ToolCallingConversation,
   ToolResultMessage,
 } from "./chat.js";
+import { ResourceGovernor } from "./budget.js";
 import {
   decidePermission,
+  effectivePermissionPolicy,
   migratePermissionPreset,
-  stricterPreset,
   type GrantableOperation,
 } from "./permissions.js";
 
@@ -81,6 +83,13 @@ describe("runAgentLoop", () => {
       steps: 2,
       toolCalls: 1,
       stopReason: "completed",
+      usage: {
+        inputTokens: 0,
+        outputTokens: 3,
+        cachedInputTokens: 0,
+        peakStepInputTokens: 0,
+        elidedResults: 0,
+      },
     });
     expect(tools.calls[0]).toMatchObject({
       name: "read_file",
@@ -161,15 +170,109 @@ describe("runAgentLoop", () => {
   });
 });
 
+describe("runAgentLoop budgets", () => {
+  it("sums per-step usage and reports the largest step input", async () => {
+    const conversation = scripted([
+      {
+        chunks: [{ usage: { inputTokens: 1_000, cachedInputTokens: 0 } }],
+        calls: [{ id: "c1", name: "read_file", args: { path: "a.ts" } }],
+      },
+      {
+        chunks: [
+          {
+            usage: {
+              inputTokens: 4_000,
+              cachedInputTokens: 900,
+              outputTokens: 20,
+            },
+          },
+        ],
+        calls: [],
+      },
+    ]);
+    const result = await runAgentLoop(
+      { ...conversation, elidedResults: () => 2 },
+      {
+        executor: executor(() => ({ status: "succeeded", content: "x" })),
+        signal: new AbortController().signal,
+      },
+    );
+    expect(result.usage).toEqual({
+      inputTokens: 5_000,
+      outputTokens: 20,
+      cachedInputTokens: 900,
+      peakStepInputTokens: 4_000,
+      elidedResults: 2,
+    });
+  });
+
+  it("stops with a budget reason before exceeding the tool-call limit", async () => {
+    const conversation = scripted([
+      {
+        chunks: [{ usage: { inputTokens: 5 } }],
+        calls: [
+          { id: "c1", name: "read_file", args: { path: "a.ts" } },
+          { id: "c2", name: "read_file", args: { path: "b.ts" } },
+        ],
+      },
+    ]);
+    const session = new ResourceGovernor({ maxToolCalls: 10 });
+    const turn = session.child({ maxToolCalls: 1 });
+    const tools = executor(() => ({ status: "succeeded", content: "x" }));
+    const result = await runAgentLoop(conversation, {
+      executor: tools,
+      signal: new AbortController().signal,
+      governor: turn,
+    });
+    expect(result.stopReason).toBe("budget");
+    expect(result.budgetResource).toBe("toolCalls");
+    expect(tools.calls).toHaveLength(1);
+    expect(session.snapshot()).toMatchObject({
+      toolCalls: 1,
+      tokens: 5,
+      active: 0,
+      costKnown: false,
+    });
+  });
+
+  it("offers MCP and memory tools only when their groups are enabled", () => {
+    const names = (options: Parameters<typeof agentToolDefinitions>[0]) =>
+      agentToolDefinitions(options).map(({ name }) => name);
+    expect(names({ scripts: false })).not.toContain("mcp_call_tool");
+    expect(names({ scripts: false })).not.toContain("memory_remember");
+    expect(names({ scripts: false, mcp: true, memory: true })).toEqual(
+      expect.arrayContaining([
+        "mcp_search_tools",
+        "mcp_call_tool",
+        "memory_recall",
+        "memory_remember",
+      ]),
+    );
+  });
+});
+
 describe("decidePermission", () => {
+  it("governs MCP calls and memory writes per preset", () => {
+    const none = new Set<GrantableOperation>();
+    expect(decidePermission("read-only", "mcp", none)).toBe("deny");
+    expect(decidePermission("read-only", "memory", none)).toBe("deny");
+    expect(decidePermission("ask-tools", "mcp", none)).toBe("ask");
+    expect(decidePermission("ask-tools", "mcp", new Set(["mcp"]))).toBe(
+      "allow",
+    );
+    expect(decidePermission("auto-edit", "mcp", none)).toBe("ask");
+    expect(decidePermission("auto-edit", "memory", none)).toBe("allow");
+    expect(decidePermission("unrestricted", "mcp", none)).toBe("allow");
+  });
+
   it("applies each preset and lets chat grants relax only ask", () => {
     const none = new Set<GrantableOperation>();
     expect(decidePermission("read-only", "modify", none)).toBe("deny");
     expect(decidePermission("read-only", "modify", new Set(["modify"]))).toBe(
       "deny",
     );
-    expect(decidePermission("ask-always", "read", none)).toBe("ask");
-    expect(decidePermission("ask-always", "read", new Set(["read"]))).toBe(
+    expect(decidePermission("ask-everything", "read", none)).toBe("ask");
+    expect(decidePermission("ask-everything", "read", new Set(["read"]))).toBe(
       "allow",
     );
     expect(decidePermission("ask-tools", "read", none)).toBe("allow");
@@ -185,7 +288,7 @@ describe("decidePermission", () => {
     expect(decidePermission("ask-tools", "script", new Set(["script"]))).toBe(
       "allow",
     );
-    for (const preset of ["session-unrestricted", "autonomous"] as const) {
+    for (const preset of ["session-unrestricted", "unrestricted"] as const) {
       expect(decidePermission(preset, "delete", none)).toBe("allow");
       expect(decidePermission(preset, "terminal", none)).toBe("allow");
       expect(decidePermission(preset, "script", none)).toBe("allow");
@@ -195,16 +298,31 @@ describe("decidePermission", () => {
 
   it("asks when the model requests confirmation, even when already allowed", () => {
     const granted = new Set<GrantableOperation>(["delete"]);
-    expect(decidePermission("autonomous", "delete", granted, true)).toBe("ask");
+    expect(decidePermission("unrestricted", "delete", granted, true)).toBe(
+      "ask",
+    );
     expect(decidePermission("ask-tools", "delete", granted, true)).toBe("ask");
     expect(decidePermission("read-only", "delete", granted, true)).toBe("deny");
   });
 
-  it("orders presets by strictness and migrates the legacy ask preset", () => {
-    expect(stricterPreset("autonomous", "ask-tools")).toBe("ask-tools");
-    expect(stricterPreset("read-only", "ask-always")).toBe("read-only");
+  it("combines presets cell by cell and migrates legacy identifiers", () => {
+    const none = new Set<GrantableOperation>();
+    const combined = effectivePermissionPolicy("read-only", "ask-everything");
+    expect(decidePermission(combined, "read", none)).toBe("ask");
+    expect(decidePermission(combined, "modify", new Set(["modify"]))).toBe(
+      "deny",
+    );
+    expect(
+      decidePermission(
+        effectivePermissionPolicy("unrestricted", "ask-tools"),
+        "terminal",
+        none,
+      ),
+    ).toBe("ask");
     expect(migratePermissionPreset("ask")).toBe("ask-tools");
-    expect(migratePermissionPreset("autonomous")).toBe("autonomous");
+    expect(migratePermissionPreset("ask-always")).toBe("ask-everything");
+    expect(migratePermissionPreset("autonomous")).toBe("unrestricted");
+    expect(migratePermissionPreset("workspace-safe")).toBeUndefined();
     expect(migratePermissionPreset("bogus")).toBeUndefined();
   });
 });

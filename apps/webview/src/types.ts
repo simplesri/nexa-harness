@@ -24,4 +24,25 @@ export interface ConfigurationState {
   readonly endpointOverride?: string | undefined;
   readonly providers: readonly ProviderOption[];
   readonly models: readonly string[];
+  readonly resources?:
+    | {
+        readonly mcpServers: readonly ResourceSettingView[];
+        readonly skills: readonly ResourceSettingView[];
+      }
+    | undefined;
+  readonly preferences?: readonly PreferenceView[] | undefined;
+  readonly memoryAvailable?: boolean | undefined;
 }
+
+export interface MemoryState {
+  readonly enabled: boolean;
+  readonly available: boolean;
+  readonly records: readonly MemoryRecordView[];
+  readonly truncated: boolean;
+  readonly message?: string | undefined;
+}
+import type {
+  MemoryRecordView,
+  PreferenceView,
+  ResourceSettingView,
+} from "@nexa-harness/runtime/protocol";

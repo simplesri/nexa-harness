@@ -8,8 +8,10 @@ import {
   type ExecutionProjection,
   type LogRecordView,
   type ObservabilityHealth,
+  type OperationSummary,
   type RuntimeEvent,
 } from "@nexa-harness/runtime/protocol";
+import { buildExecutionTree, type ExecutionNode } from "./executionTree.js";
 import {
   OBSERVER_PROTOCOL_VERSION,
   reportDiagnostic,
@@ -51,7 +53,7 @@ interface InspectorState {
  * to display.
  */
 export function Diagnostics() {
-  const [tab, setTab] = useState<"events" | "logs">("events");
+  const [tab, setTab] = useState<"execution" | "events" | "logs">("execution");
   const [state, setState] = useState<InspectorState>(() => ({
     projection: createProjection(),
     events: [],
@@ -130,6 +132,14 @@ export function Diagnostics() {
       >
         <button
           role="tab"
+          aria-selected={tab === "execution"}
+          className={tab === "execution" ? "nav-button active" : "nav-button"}
+          onClick={() => setTab("execution")}
+        >
+          Execution
+        </button>
+        <button
+          role="tab"
           aria-selected={tab === "events"}
           className={tab === "events" ? "nav-button active" : "nav-button"}
           onClick={() => setTab("events")}
@@ -146,7 +156,12 @@ export function Diagnostics() {
         </button>
       </div>
 
-      {tab === "events" ? (
+      {tab === "execution" ? (
+        <ExecutionView
+          projection={state.projection}
+          revision={state.revision}
+        />
+      ) : tab === "events" ? (
         <div role="tabpanel" aria-label="Events" className="diagnostics-body">
           <div className="diagnostics-filters">
             <label>
@@ -209,6 +224,103 @@ export function Diagnostics() {
       )}
     </section>
   );
+}
+
+const STATUS_LABELS: Readonly<Record<OperationSummary["status"], string>> = {
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  unknown: "Unknown",
+};
+
+/** Run → operation tree from the same metadata-only projection. */
+function ExecutionView({
+  projection,
+  revision,
+}: {
+  readonly projection: ExecutionProjection;
+  readonly revision: number;
+}) {
+  const runs = useMemo(
+    () => buildExecutionTree(projection.operations.values()).slice(0, 30),
+    // The projection is mutated in place; the revision marks each change.
+    [projection, revision],
+  );
+  if (runs.length === 0)
+    return (
+      <div role="tabpanel" aria-label="Execution" className="diagnostics-body">
+        <p className="empty-state">
+          No operations captured yet. Send a message to see its turn, model
+          calls, tools, compaction and memory operations here.
+        </p>
+      </div>
+    );
+  return (
+    <div role="tabpanel" aria-label="Execution" className="diagnostics-body">
+      {runs.map((run) => (
+        <details
+          key={run.runId ?? "background"}
+          className="execution-run"
+          open={run === runs[0]}
+        >
+          <summary>
+            {run.runId === undefined
+              ? "Background operations"
+              : `Run ${run.runId.slice(0, 8)}`}
+            {run.startedAt !== undefined &&
+              ` · ${new Date(run.startedAt).toLocaleTimeString()}`}
+          </summary>
+          <ul className="execution-tree" role="tree" aria-label="Operations">
+            {run.roots.map((node) => (
+              <ExecutionItem key={node.operation.operationId} node={node} />
+            ))}
+          </ul>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+function ExecutionItem({ node }: { readonly node: ExecutionNode }) {
+  const { operation } = node;
+  return (
+    <li
+      role="treeitem"
+      aria-expanded={node.children.length > 0 ? true : undefined}
+    >
+      <span className={`execution-op ${operation.status}`}>
+        <span className="event-type">
+          {operation.name ?? operation.kind ?? "operation"}
+        </span>
+        <span className="execution-status">
+          {STATUS_LABELS[operation.status]}
+        </span>
+        {operation.durationMs !== undefined && (
+          <span className="event-source">
+            {formatDuration(operation.durationMs)}
+          </span>
+        )}
+        {operation.errorCode !== undefined && (
+          <span className="diagnostics-warning">{operation.errorCode}</span>
+        )}
+        {operation.anomaly && (
+          <span className="diagnostics-warning">conflicting outcome</span>
+        )}
+      </span>
+      {node.children.length > 0 && (
+        <ul role="group">
+          {node.children.map((child) => (
+            <ExecutionItem key={child.operation.operationId} node={child} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function formatDuration(ms: number): string {
+  return ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`;
 }
 
 function HealthSummary({

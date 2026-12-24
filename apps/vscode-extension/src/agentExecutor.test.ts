@@ -9,7 +9,11 @@ import type {
   ValidatedToolCall,
 } from "@nexa-harness/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentToolHost, type PendingApprovalContext } from "./agentExecutor.js";
+import {
+  AgentToolHost,
+  type AgentExecutorPorts,
+  type PendingApprovalContext,
+} from "./agentExecutor.js";
 import { AgentWorkspace } from "./agentTools.js";
 import { ApprovalBroker } from "./approvals.js";
 import type { Logger } from "./logging.js";
@@ -28,6 +32,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 function harness(
   preset: PermissionPreset = "ask-tools",
   scripts?: ScriptToolPort,
+  skill?: AgentExecutorPorts["skill"],
 ) {
   const activities: ToolActivity[] = [];
   const audits: StoredRunEvent[] = [];
@@ -71,6 +76,7 @@ function harness(
     diagnostics: async () => "No problems reported.",
     runCommand,
     ...(scripts ? { scripts } : {}),
+    ...(skill ? { skill } : {}),
     logger,
     instrumentation,
   });
@@ -111,6 +117,23 @@ const edit = call("edit_file", "modify", {
 });
 
 describe("AgentToolHost", () => {
+  it("uses the read approval boundary for skill guidance and never runs a command", async () => {
+    const skill = vi.fn(async () => "Review one file at a time.");
+    const h = harness("ask-everything", undefined, skill);
+    const pending = h.host.execute(
+      call("skill", "read", { id: "review" }),
+      signal,
+    );
+    expect(skill).not.toHaveBeenCalled();
+    await h.answerNext("approve");
+    expect(await pending).toMatchObject({
+      status: "succeeded",
+      content: "Review one file at a time.",
+    });
+    expect(skill).toHaveBeenCalledOnce();
+    expect(h.runCommand).not.toHaveBeenCalled();
+  });
+
   it("denies writes under read-only without touching the file", async () => {
     const h = harness("read-only");
     const outcome = await h.host.execute(edit, signal);
@@ -158,7 +181,7 @@ describe("AgentToolHost", () => {
   });
 
   it("asks before reads under ask-every-time", async () => {
-    const h = harness("ask-always");
+    const h = harness("ask-everything");
     const read = h.host.execute(
       call("read_file", "read", { path: "a.txt" }),
       signal,
@@ -168,7 +191,7 @@ describe("AgentToolHost", () => {
   });
 
   it("runs commands without asking when fully autonomous unless the model asks to confirm", async () => {
-    const h = harness("autonomous");
+    const h = harness("unrestricted");
     const ran = await h.host.execute(
       call("run_command", "terminal", { command: "echo hi" }),
       signal,
@@ -260,7 +283,7 @@ describe("AgentToolHost", () => {
         .status,
     ).toBe("denied");
     expect(
-      (await harness("autonomous").host.execute(scriptCall, signal)).status,
+      (await harness("unrestricted").host.execute(scriptCall, signal)).status,
     ).toBe("failed");
   });
 });

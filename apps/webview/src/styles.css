@@ -1038,3 +1038,122 @@ select {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* Harness settings (context, budgets, MCP, skills, memory) */
+.harness-section legend {
+  font-weight: 700;
+  font-size: 1.05em;
+}
+.preference-field {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+.settings-form .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preference-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.source-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--nexa-border);
+  border-radius: 9px;
+  font-size: 0.8em;
+  font-weight: 400;
+  color: var(--nexa-muted);
+}
+.source-badge.user {
+  border-color: var(--vscode-focusBorder, #007fd4);
+  color: var(--vscode-textLink-foreground, #007fd4);
+}
+.field-error {
+  color: var(--vscode-errorForeground, #a1260d);
+  font-size: 0.9em;
+}
+.resource-list,
+.memory-list,
+.execution-tree,
+.execution-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.resource-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--nexa-border);
+}
+.mcp-detail {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.mcp-state.connected {
+  color: var(--vscode-testing-iconPassed, #388a34);
+}
+.mcp-state.failed,
+.mcp-state.needs-consent {
+  color: var(--vscode-editorWarning-foreground, #b58900);
+}
+.memory-records {
+  display: grid;
+  gap: 10px;
+}
+.memory-scope-title {
+  margin: 6px 0;
+  font-size: 1em;
+}
+.memory-row {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--nexa-border);
+}
+.memory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.memory-content {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.memory-edit {
+  display: grid;
+  gap: 6px;
+}
+.execution-run summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+}
+.execution-tree ul {
+  margin-left: 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--nexa-border);
+}
+.execution-op {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 3px 0;
+}
+.execution-op.failed .execution-status {
+  color: var(--vscode-errorForeground, #a1260d);
+}
+.execution-op.running .execution-status {
+  color: var(--vscode-textLink-foreground, #007fd4);
+}
+.execution-op.completed .execution-status {
+  color: var(--vscode-testing-iconPassed, #388a34);
+}

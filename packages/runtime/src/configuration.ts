@@ -1,10 +1,22 @@
 import { z } from "zod";
+import {
+  mergeCatalogZones,
+  mergeZoneItems,
+  safeEndpointSchema,
+} from "@nexa-commons/sdk/config/policy";
 import { SETTING_LIMITS } from "./settings.js";
 import {
   DEFAULT_PERMISSION_PRESET,
+  migratePermissionPreset,
   PERMISSION_PRESETS,
   type PermissionPreset,
 } from "./permissions.js";
+import {
+  harnessPublisherFields,
+  harnessUserFields,
+  resolveHarnessSettings,
+  type EffectiveHarnessSettings,
+} from "./harnessSettings.js";
 
 /** Code-owned bounds; configuration may tune attachments only inside them. */
 export const ATTACHMENT_LIMITS = {
@@ -28,11 +40,17 @@ const reviewConfigSchema = z
   })
   .strict();
 
+/** Accepts identifiers stored before the unified vocabulary (`ask-always`, `autonomous`). */
+const permissionPresetSchema = z.preprocess(
+  (value) => migratePermissionPreset(value) ?? value,
+  z.enum(PERMISSION_PRESETS),
+);
+
 const agentConfigSchema = z
   .object({
-    defaultPermissionPreset: z.enum(PERMISSION_PRESETS).optional(),
+    defaultPermissionPreset: permissionPresetSchema.optional(),
     /** Presets offered in the UI; a user list can only narrow the publisher list. */
-    permissionPresets: z.array(z.enum(PERMISSION_PRESETS)).min(1).optional(),
+    permissionPresets: z.array(permissionPresetSchema).min(1).optional(),
     review: reviewConfigSchema.optional(),
   })
   .strict();
@@ -63,24 +81,40 @@ const maxOutputTokensSchema = z
   .min(SETTING_LIMITS.maxOutputTokens.min)
   .max(SETTING_LIMITS.maxOutputTokens.max);
 
-const safeEndpoint = z
-  .string()
-  .url()
-  .refine((value) => {
-    const url = new URL(value);
-    return (
-      url.username.length === 0 &&
-      url.password.length === 0 &&
-      url.search.length === 0 &&
-      url.hash.length === 0 &&
-      (url.protocol === "https:" ||
-        (url.protocol === "http:" &&
-          ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
-    );
-  }, "Endpoint must use HTTPS, or HTTP on loopback.");
+const safeEndpoint = safeEndpointSchema();
 
 const providerIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 const modelIdSchema = z.string().min(1).max(256);
+
+const resourceFields = {
+  id: providerIdSchema,
+  name: z.string().trim().min(1).max(128),
+  enabled: z.boolean().default(false),
+};
+const mcpServerSchema = z
+  .object({ ...resourceFields, endpoint: safeEndpoint })
+  .strict();
+const skillSchema = z.object(resourceFields).strict();
+const resourceOverridesSchema = z.record(providerIdSchema, z.boolean());
+
+function resourceList<S extends typeof skillSchema | typeof mcpServerSchema>(
+  schema: S,
+) {
+  return z
+    .array(schema)
+    .max(64)
+    .refine(
+      (entries) => new Set(entries.map(({ id }) => id)).size === entries.length,
+      "Resource IDs must be unique within a configuration zone.",
+    );
+}
+
+const resourceConfigFields = {
+  mcpServers: resourceList(mcpServerSchema).optional(),
+  skills: resourceList(skillSchema).optional(),
+};
+
+const mergeResourceSettings = mergeZoneItems;
 
 export const PROVIDER_ADAPTERS = ["deepseek", "openai-compatible"] as const;
 export type ProviderAdapter = (typeof PROVIDER_ADAPTERS)[number];
@@ -150,6 +184,8 @@ export const publisherConfigSchema = z
     providers: z.array(providerSchema).min(1).max(50),
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
+    ...resourceConfigFields,
+    ...harnessPublisherFields,
   })
   .strict()
   .superRefine((config, context) => {
@@ -183,6 +219,15 @@ export const userSettingsSchema = z
     endpointOverrides: z.record(z.string(), safeEndpoint).default({}),
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
+    ...resourceConfigFields,
+    ...harnessUserFields,
+    resourceOverrides: z
+      .object({
+        mcpServers: resourceOverridesSchema.optional(),
+        skills: resourceOverridesSchema.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -252,22 +297,13 @@ export function resolveRecommendedModels(
   userModels: RecommendedModels | undefined,
 ): Readonly<Record<string, readonly RecommendedModel[]>> {
   const providerIds = new Set(publisher.providers.map((item) => item.id));
-  const merged = new Map<
-    string,
-    RecommendedModels["models"][number] & { readonly order: number }
-  >();
-  let order = 0;
-  for (const model of [
-    ...(publisherModels?.models ?? []),
-    ...(userModels?.models ?? []),
-  ]) {
-    const key = `${model.providerId}\u0000${model.id}`;
-    const previous = merged.get(key);
-    merged.set(key, { ...model, order: previous?.order ?? order++ });
-  }
   const result: Record<string, RecommendedModel[]> = {};
-  for (const model of [...merged.values()].sort((a, b) => a.order - b.order)) {
-    if (model.hidden === true || !providerIds.has(model.providerId)) continue;
+  for (const model of mergeCatalogZones(
+    publisherModels?.models,
+    userModels?.models,
+    (entry) => `${entry.providerId}\u0000${entry.id}`,
+  )) {
+    if (!providerIds.has(model.providerId)) continue;
     (result[model.providerId] ??= []).push({
       id: model.id,
       displayName: model.displayName,
@@ -301,14 +337,23 @@ export interface EffectiveAttachmentSettings {
   readonly maxTotalBytes: number;
 }
 
-export interface EffectiveSettings {
+export interface EffectiveSettings extends EffectiveHarnessSettings {
   readonly provider: ProviderConfig & { readonly baseUrl: string };
   readonly modelId: string;
   readonly temperature: number;
   readonly maxOutputTokens: number;
   readonly agent: EffectiveAgentSettings;
   readonly attachments: EffectiveAttachmentSettings;
+  readonly mcpServers: readonly EffectiveMcpServer[];
+  readonly skills: readonly EffectiveSkill[];
 }
+
+export type EffectiveMcpServer = z.infer<typeof mcpServerSchema> & {
+  readonly source: "publisher" | "user";
+};
+export type EffectiveSkill = z.infer<typeof skillSchema> & {
+  readonly source: "publisher" | "user";
+};
 
 /**
  * Resolves Agent permission options. The user zone may narrow the offered
@@ -408,5 +453,16 @@ export function resolveEffectiveSettings(
       publisher.attachments,
       userSettings.attachments,
     ),
+    mcpServers: mergeResourceSettings(
+      publisher.mcpServers,
+      userSettings.mcpServers,
+      userSettings.resourceOverrides?.mcpServers,
+    ),
+    skills: mergeResourceSettings(
+      publisher.skills,
+      userSettings.skills,
+      userSettings.resourceOverrides?.skills,
+    ),
+    ...resolveHarnessSettings(publisher, userSettings),
   });
 }

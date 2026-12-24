@@ -16,6 +16,7 @@ import {
   type SessionUsage,
   type ToolActivity,
   type ReviewState,
+  type McpServerStatus,
   PERMISSION_PRESETS,
   PERMISSION_PRESET_DESCRIPTIONS,
   PERMISSION_PRESET_LABELS,
@@ -35,6 +36,7 @@ import {
 } from "./ChangesPanel.js";
 import { Diagnostics } from "./Diagnostics.js";
 import { History } from "./History.js";
+import { HarnessSettings, visibleHarnessSections } from "./HarnessSettings.js";
 import { MessageContent } from "./MessageContent.js";
 import {
   CopyButton,
@@ -46,6 +48,7 @@ import { turnSummary } from "./turnSummary.js";
 import { UsageStrip } from "./UsageStrip.js";
 import type {
   ConfigurationState,
+  MemoryState,
   ModelOption,
   ProviderOption,
 } from "./types.js";
@@ -217,6 +220,9 @@ export function App({ initialScreen }: AppProps) {
   const [temperature, setTemperature] = useState("");
   const [maxOutputTokens, setMaxOutputTokens] = useState("");
   const [endpointOverride, setEndpointOverride] = useState("");
+  const [mcpStatus, setMcpStatus] = useState<readonly McpServerStatus[]>([]);
+  const [memory, setMemory] = useState<MemoryState>();
+  const [compacting, setCompacting] = useState(false);
   const draftRef = useRef(draft);
   const sessionIdRef = useRef(sessionId);
   const sequenceRef = useRef(0);
@@ -245,6 +251,29 @@ export function App({ initialScreen }: AppProps) {
             ...previous,
           ];
         });
+        return;
+      }
+      if (event.type === "mcp.status") {
+        setMcpStatus(event.servers);
+        return;
+      }
+      if (event.type === "memory.state") {
+        setMemory({
+          enabled: event.enabled,
+          available: event.available,
+          records: event.records,
+          truncated: event.truncated,
+          message: event.message,
+        });
+        return;
+      }
+      if (event.type === "context.compaction") {
+        if (sessionIdRef.current && event.sessionId !== sessionIdRef.current)
+          return;
+        setCompacting(event.status === "running");
+        if (event.status === "failed") setError(event.message ?? "");
+        else if (event.status !== "running" && event.message !== undefined)
+          setNotice(event.message);
         return;
       }
       if (event.type === "config.inspect.result") {
@@ -367,8 +396,12 @@ export function App({ initialScreen }: AppProps) {
   const showEndpoint =
     selectedProvider?.supportsCustomBaseUrl === true &&
     matchesSettingSearch(settingsQuery, SETTING_SECTIONS.endpoint);
+  const visibleHarness = visibleHarnessSections(settingsQuery, config);
   const noSettingsMatch =
-    !showModelSection && !showEndpoint && visibleNumeric.length === 0;
+    !showModelSection &&
+    !showEndpoint &&
+    visibleNumeric.length === 0 &&
+    visibleHarness.length === 0;
 
   function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -702,6 +735,14 @@ export function App({ initialScreen }: AppProps) {
                 </span>
               </div>
             </form>
+            {config.ready && (
+              <HarnessSettings
+                config={config}
+                mcp={mcpStatus}
+                memory={memory}
+                query={settingsQuery}
+              />
+            )}
             <details
               className="inspection"
               onToggle={(event) => {
@@ -908,7 +949,7 @@ export function App({ initialScreen }: AppProps) {
                       aria-label="Agent permissions"
                       title={PERMISSION_PRESET_DESCRIPTIONS[permission.preset]}
                       className={
-                        permission.preset === "autonomous" ||
+                        permission.preset === "unrestricted" ||
                         permission.preset === "session-unrestricted"
                           ? "permission-select unrestricted"
                           : "permission-select"
@@ -975,7 +1016,7 @@ export function App({ initialScreen }: AppProps) {
                 )}
               </div>
               {mode === "agent" &&
-                (permission.preset === "autonomous" ||
+                (permission.preset === "unrestricted" ||
                   permission.preset === "session-unrestricted") && (
                   <p className="permission-warning" role="note">
                     {PERMISSION_PRESET_DESCRIPTIONS[permission.preset]} Commands
@@ -1022,6 +1063,10 @@ export function App({ initialScreen }: AppProps) {
             <UsageStrip
               providerId={config.providerId}
               usage={usage}
+              contextWindowTokens={
+                selectedModels.find((model) => model.id === config.modelId)
+                  ?.contextWindowTokens
+              }
               {...(run === undefined
                 ? {}
                 : {
@@ -1035,6 +1080,16 @@ export function App({ initialScreen }: AppProps) {
                     },
                   })}
             />
+            {messages.length > 0 && (
+              <button
+                className="text-button"
+                disabled={!config.ready || run !== undefined || compacting}
+                title="Summarize older messages in future prompts. The saved history is not changed."
+                onClick={() => send({ type: "context.compact" })}
+              >
+                {compacting ? "Compacting…" : "Compact"}
+              </button>
+            )}
           </section>
         )}
       </main>
@@ -1272,6 +1327,12 @@ function handleEvent(event: RuntimeEvent, setters: EventSetters): void {
         reportedTurns: event.reportedTurns,
         unreportedTurns: event.unreportedTurns,
         ...(event.context === undefined ? {} : { context: event.context }),
+        ...(event.estimatedHistoryTokens === undefined
+          ? {}
+          : { estimatedHistoryTokens: event.estimatedHistoryTokens }),
+        ...(event.compaction === undefined
+          ? {}
+          : { compaction: event.compaction }),
       });
       break;
     case "chat.finished":

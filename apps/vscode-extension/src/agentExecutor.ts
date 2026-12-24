@@ -1,16 +1,19 @@
 import {
   decidePermission,
+  effectivePermissionPolicy,
   isGrantableOperation,
   MAX_TOOL_TARGET_CHARS,
-  stricterPreset,
+  permissionPolicy,
   type AgentToolExecutor,
   type AgentToolOutcome,
   type GrantableOperation,
   type Instrumentation,
   type PermissionDecision,
+  type PermissionPolicy,
   type PermissionPreset,
   type ToolActivity,
   type ToolActivityStatus,
+  type ToolOperation,
   type ValidatedToolCall,
 } from "@nexa-harness/runtime";
 import type { ApprovalBroker } from "./approvals.js";
@@ -37,6 +40,36 @@ export interface AgentPermissionState {
   readonly onGrantsChanged: () => void;
 }
 
+/** Result of an MCP or memory port; `content` goes to the model and is never logged. */
+export interface PortResult {
+  readonly ok: boolean;
+  readonly content: string;
+  readonly detail: string;
+}
+
+export interface McpToolPort {
+  search(args: Record<string, unknown>): PortResult;
+  call(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<PortResult>;
+}
+
+export interface MemoryToolPort {
+  recall(
+    query: string,
+    scope: "project" | "user" | "all",
+    signal: AbortSignal,
+  ): Promise<PortResult>;
+  remember(input: {
+    readonly content: string;
+    readonly scope: "project" | "user";
+    readonly category: string;
+  }): Promise<PortResult>;
+}
+
 export interface AgentExecutorPorts {
   readonly runId: string;
   readonly workspace: AgentWorkspace;
@@ -56,6 +89,14 @@ export interface AgentExecutorPorts {
   ) => Promise<CommandResult>;
   /** Verified publisher scripts pinned for this turn; absent when unavailable. */
   readonly scripts?: ScriptToolPort;
+  readonly skill?: (
+    id: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<string>;
+  /** Enabled, consented MCP servers; absent when none are connected. */
+  readonly mcp?: McpToolPort;
+  /** Present only when the user has turned memory on. */
+  readonly memory?: MemoryToolPort;
   readonly logger: Logger;
   readonly instrumentation: Instrumentation;
 }
@@ -95,7 +136,7 @@ export class AgentToolHost implements AgentToolExecutor {
     const target = targetOf(call);
     const confirmRequested = call.args["confirm"] === true;
     const decision = decidePermission(
-      this.#effectivePreset(),
+      this.#effectivePolicy(),
       call.operation,
       this.#ports.permissions.grants,
       confirmRequested,
@@ -149,7 +190,7 @@ export class AgentToolHost implements AgentToolExecutor {
         "deny",
         {
           status: "denied",
-          content: `The "${this.#effectivePreset()}" permission preset does not allow ${call.operation} operations.`,
+          content: `The "${this.#denyingPreset(call.operation)}" permission preset does not allow ${call.operation} operations.`,
         },
         "Blocked by the current permission preset.",
       );
@@ -255,6 +296,36 @@ export class AgentToolHost implements AgentToolExecutor {
         );
       }
 
+      if (call.operation === "mcp" || call.operation === "memory") {
+        const approved = await this.#approve(
+          call,
+          decision,
+          { command: target },
+          activity,
+          !confirmRequested,
+          signal,
+        );
+        if (!isApproved(approved))
+          return finish(
+            "rejected",
+            approved,
+            { status: "rejected", content: "" },
+            approved === "expired" ? "Approval expired." : "Rejected.",
+          );
+        activity("running");
+        const result = await this.#external(call, signal);
+        if (signal.aborted) throw signal.reason;
+        return finish(
+          result.ok ? "succeeded" : "failed",
+          approved,
+          {
+            status: result.ok ? "succeeded" : "failed",
+            content: result.content,
+          },
+          result.detail,
+        );
+      }
+
       const change = await this.#stage(call);
       const approved = await this.#approve(
         call,
@@ -306,11 +377,18 @@ export class AgentToolHost implements AgentToolExecutor {
     }
   }
 
-  #effectivePreset(): PermissionPreset {
-    return stricterPreset(
+  #effectivePolicy(): PermissionPolicy {
+    return effectivePermissionPolicy(
       this.#ports.permissions.preset(),
       this.#ports.turnPreset,
     );
+  }
+
+  #denyingPreset(operation: ToolOperation): PermissionPreset {
+    const live = this.#ports.permissions.preset();
+    return permissionPolicy(live)[operation] === "deny"
+      ? live
+      : this.#ports.turnPreset;
   }
 
   async #approve(
@@ -419,9 +497,72 @@ export class AgentToolHost implements AgentToolExecutor {
         if (!result.ok) throw new AgentToolError(result.content, "invalid");
         return { content: result.content, detail: result.detail };
       }
+      case "skill": {
+        const skill = this.#ports.skill;
+        if (skill === undefined)
+          throw new AgentToolError("Skills are not available.", "unavailable");
+        const id = optionalString(args["id"]);
+        return {
+          content: await skill(id, signal),
+          detail: id === undefined ? "skills listed" : "guidance read",
+        };
+      }
+      case "mcp_search_tools": {
+        const mcp = this.#ports.mcp;
+        if (mcp === undefined)
+          throw new AgentToolError(
+            "No MCP server is connected.",
+            "unavailable",
+          );
+        const result = mcp.search(args);
+        if (!result.ok) throw new AgentToolError(result.content, "invalid");
+        return { content: result.content, detail: result.detail };
+      }
+      case "memory_recall": {
+        const memory = this.#ports.memory;
+        if (memory === undefined)
+          throw new AgentToolError("Memory is turned off.", "unavailable");
+        const scope = optionalString(args["scope"]);
+        const result = await memory.recall(
+          String(args["query"]),
+          scope === "project" || scope === "user" ? scope : "all",
+          signal,
+        );
+        if (!result.ok) throw new AgentToolError(result.content, "invalid");
+        return { content: result.content, detail: result.detail };
+      }
       default:
         throw new AgentToolError("Unsupported read tool.", "unsupported");
     }
+  }
+
+  async #external(
+    call: ValidatedToolCall,
+    signal: AbortSignal,
+  ): Promise<PortResult> {
+    const args = call.args;
+    if (call.name === "mcp_call_tool") {
+      const mcp = this.#ports.mcp;
+      if (mcp === undefined)
+        throw new AgentToolError("No MCP server is connected.", "unavailable");
+      return mcp.call(
+        String(args["server"]),
+        String(args["tool"]),
+        (args["arguments"] ?? {}) as Record<string, unknown>,
+        signal,
+      );
+    }
+    if (call.name === "memory_remember") {
+      const memory = this.#ports.memory;
+      if (memory === undefined)
+        throw new AgentToolError("Memory is turned off.", "unavailable");
+      return memory.remember({
+        content: String(args["content"]),
+        scope: args["scope"] === "user" ? "user" : "project",
+        category: String(args["category"]),
+      });
+    }
+    throw new AgentToolError("Unsupported tool.", "unsupported");
   }
 
   async #stage(call: ValidatedToolCall): Promise<StagedChange> {
@@ -475,7 +616,16 @@ function targetOf(call: ValidatedToolCall): string {
         ? `${String(call.args["scriptId"])} ${JSON.stringify(call.args["arguments"] ?? {})}`
         : call.name === "search_scripts"
           ? call.args["query"]
-          : (call.args["path"] ?? ".");
+          : call.name === "skill"
+            ? (call.args["id"] ?? "list")
+            : call.name === "mcp_call_tool"
+              ? `${String(call.args["server"])}/${String(call.args["tool"])} ${JSON.stringify(call.args["arguments"] ?? {})}`
+              : call.name === "mcp_search_tools" ||
+                  call.name === "memory_recall"
+                ? call.args["query"]
+                : call.name === "memory_remember"
+                  ? `${String(call.args["scope"])}: ${String(call.args["content"])}`
+                  : (call.args["path"] ?? ".");
   return String(value).slice(0, MAX_TOOL_TARGET_CHARS);
 }
 

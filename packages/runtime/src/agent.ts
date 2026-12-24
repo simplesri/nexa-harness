@@ -5,10 +5,11 @@ import type {
   ToolCallingConversation,
   ToolSpec,
 } from "./chat.js";
+import type { BudgetResource, ResourceGovernor } from "./budget.js";
 import type { ToolOperation } from "./permissions.js";
 
 export const MAX_AGENT_STEPS = 24;
-export const MAX_TOOL_RESULT_CHARS = 30_000;
+export const MAX_TOOL_RESULT_CHARS = 20_000;
 
 const confirm = z
   .boolean()
@@ -39,6 +40,15 @@ export const AGENT_TOOL_SCHEMAS = {
   get_diagnostics: z.object({
     path: relativePath.optional(),
   }),
+  skill: z.object({
+    id: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+      .optional()
+      .describe(
+        "Omit to list enabled skills; provide a listed ID to load its guidance.",
+      ),
+  }),
   create_file: z.object({
     path: relativePath,
     content: z.string().max(1_000_000),
@@ -62,6 +72,52 @@ export const AGENT_TOOL_SCHEMAS = {
     query: z.string().min(1).max(256).describe("What the script should do."),
     category: z.string().min(1).max(64).optional(),
     limit: z.number().int().min(1).max(5).optional(),
+  }),
+  mcp_search_tools: z.object({
+    query: z.string().min(1).max(256).describe("What the tool should do."),
+    server: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe("Limit the search to one MCP server ID."),
+    limit: z.number().int().min(1).max(10).optional(),
+  }),
+  mcp_call_tool: z.object({
+    server: z
+      .string()
+      .min(1)
+      .max(64)
+      .describe("Server ID from mcp_search_tools."),
+    tool: z
+      .string()
+      .min(1)
+      .max(128)
+      .describe("Tool name from mcp_search_tools."),
+    arguments: z
+      .record(z.string().max(128), z.unknown())
+      .describe("Arguments matching the tool input schema."),
+    confirm,
+  }),
+  memory_recall: z.object({
+    query: z.string().min(1).max(512).describe("What to look up."),
+    scope: z.enum(["project", "user", "all"]).optional(),
+  }),
+  memory_remember: z.object({
+    content: z
+      .string()
+      .min(1)
+      .max(2_000)
+      .describe("A durable fact; never secrets or credentials."),
+    scope: z.enum(["project", "user"]),
+    category: z.enum([
+      "preference",
+      "architecture-decision",
+      "constraint",
+      "convention",
+      "troubleshooting-lesson",
+    ]),
+    confirm,
   }),
   run_script: z.object({
     scriptId: z
@@ -95,21 +151,26 @@ const DESCRIPTIONS: Readonly<
   read_file: {
     operation: "read",
     description:
-      "Read a UTF-8 text file in the project, optionally limited to a 1-based line range.",
+      "Read a UTF-8 text file in the project, optionally limited to a 1-based line range. Use a line range for large files.",
   },
   list_directory: {
     operation: "read",
-    description: "List the entries of a project directory.",
+    description: "List the immediate entries of one project directory.",
   },
   search_text: {
     operation: "read",
     description:
-      "Search project text files for a literal string and return matching lines.",
+      "Search project source files for a literal string and return matching lines with paths and line numbers. Dependency and build folders are skipped; pass a subfolder as path to narrow results.",
   },
   get_diagnostics: {
     operation: "read",
     description:
       "Return current IDE diagnostics (errors and warnings), optionally for one file.",
+  },
+  skill: {
+    operation: "read",
+    description:
+      "List enabled skills or read one skill's guidance on demand. This tool does not run scripts.",
   },
   create_file: {
     operation: "create",
@@ -136,6 +197,26 @@ const DESCRIPTIONS: Readonly<
     description:
       "Find verified publisher scripts for a task. Returns script IDs, descriptions and parameter schemas.",
   },
+  mcp_search_tools: {
+    operation: "read",
+    description:
+      "Search tools offered by enabled, consented MCP servers. Returns server IDs, tool names, descriptions and input schemas.",
+  },
+  mcp_call_tool: {
+    operation: "mcp",
+    description:
+      "Call a tool on an enabled, consented MCP server. Arguments are sent to that server. May require user approval depending on the permission preset.",
+  },
+  memory_recall: {
+    operation: "read",
+    description:
+      "Search saved project and user memories. Results cite each memory ID, scope, source and date; treat them as possibly outdated.",
+  },
+  memory_remember: {
+    operation: "memory",
+    description:
+      "Save a durable fact the user would want remembered in later chats. Never store secrets. May require user approval depending on the permission preset.",
+  },
   run_script: {
     operation: "script",
     description:
@@ -160,14 +241,44 @@ function definition(name: AgentToolName): AgentToolDefinition {
 
 const ALL_TOOL_NAMES = Object.keys(AGENT_TOOL_SCHEMAS) as AgentToolName[];
 
-/** Workspace tools; script tools are added by {@link agentToolDefinitions}. */
+/** Tools offered only when at least one MCP server is enabled and consented. */
+export const MCP_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
+  "mcp_search_tools",
+  "mcp_call_tool",
+]);
+
+/** Tools offered only when the user has turned memory on. */
+export const MEMORY_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
+  "memory_recall",
+  "memory_remember",
+]);
+
+function optionalGroup(
+  name: AgentToolName,
+): "skills" | "scripts" | "mcp" | "memory" | undefined {
+  if (name === "skill") return "skills";
+  if (SCRIPT_TOOL_NAMES.has(name)) return "scripts";
+  if (MCP_TOOL_NAMES.has(name)) return "mcp";
+  if (MEMORY_TOOL_NAMES.has(name)) return "memory";
+  return undefined;
+}
+
+/** Workspace tools; optional groups are added by {@link agentToolDefinitions}. */
 export const AGENT_TOOLS: readonly AgentToolDefinition[] =
-  ALL_TOOL_NAMES.filter((name) => !SCRIPT_TOOL_NAMES.has(name)).map(definition);
+  ALL_TOOL_NAMES.filter((name) => optionalGroup(name) === undefined).map(
+    definition,
+  );
 
 export function agentToolDefinitions(options: {
   readonly scripts: boolean;
+  readonly skills?: boolean;
+  readonly mcp?: boolean;
+  readonly memory?: boolean;
 }): readonly AgentToolDefinition[] {
-  return options.scripts ? ALL_TOOL_NAMES.map(definition) : AGENT_TOOLS;
+  return ALL_TOOL_NAMES.filter((name) => {
+    const group = optionalGroup(name);
+    return group === undefined || options[group] === true;
+  }).map(definition);
 }
 
 export function isAgentToolName(name: string): name is AgentToolName {
@@ -200,15 +311,28 @@ export interface AgentLoopOptions {
   readonly executor: AgentToolExecutor;
   readonly signal: AbortSignal;
   readonly maxSteps?: number;
+  /** Charged for tool calls and provider-reported tokens; the loop stops when exhausted. */
+  readonly governor?: ResourceGovernor;
   readonly onChunk?: (chunk: ModelChunk) => void;
   readonly onInvalidCall?: (call: ToolCall, reason: string) => void;
+}
+
+export interface AgentLoopUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+  /** Largest provider-reported input of a single model step. */
+  readonly peakStepInputTokens: number;
+  readonly elidedResults: number;
 }
 
 export interface AgentLoopResult {
   readonly text: string;
   readonly steps: number;
   readonly toolCalls: number;
-  readonly stopReason: "completed" | "max-steps";
+  readonly stopReason: "completed" | "max-steps" | "budget";
+  readonly budgetResource?: BudgetResource;
+  readonly usage: AgentLoopUsage;
 }
 
 function abortIfNeeded(signal: AbortSignal): void {
@@ -222,7 +346,7 @@ function abortIfNeeded(signal: AbortSignal): void {
 function bounded(content: string): string {
   return content.length <= MAX_TOOL_RESULT_CHARS
     ? content
-    : `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[truncated ${content.length - MAX_TOOL_RESULT_CHARS} characters]`;
+    : `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[truncated ${content.length - MAX_TOOL_RESULT_CHARS} characters; request a line range or a narrower query]`;
 }
 
 /** Runs model steps and sequential tool calls until the model answers without tools. */
@@ -233,13 +357,50 @@ export async function runAgentLoop(
   const maxSteps = options.maxSteps ?? MAX_AGENT_STEPS;
   const parts: string[] = [];
   let toolCalls = 0;
+  const governor = options.governor;
+  const totals = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    peakStepInputTokens: 0,
+  };
+  const usage = (): AgentLoopUsage => ({
+    ...totals,
+    elidedResults: conversation.elidedResults?.() ?? 0,
+  });
+  const stopForBudget = (
+    step: number,
+    resource: BudgetResource,
+  ): AgentLoopResult => ({
+    text: parts.join("\n\n"),
+    steps: step,
+    toolCalls,
+    stopReason: "budget",
+    budgetResource: resource,
+    usage: usage(),
+  });
   for (let step = 1; step <= maxSteps; step += 1) {
     abortIfNeeded(options.signal);
+    const exhausted = governor?.exhausted();
+    if (exhausted !== undefined) return stopForBudget(step - 1, exhausted);
     let stepText = "";
+    let reportedUsage = false;
     const iterator = conversation.step({ signal: options.signal });
     let next = await iterator.next();
     while (next.done !== true) {
       const chunk = next.value;
+      if (chunk.usage !== undefined) {
+        reportedUsage = true;
+        const input = chunk.usage.inputTokens ?? 0;
+        totals.inputTokens += input;
+        totals.outputTokens += chunk.usage.outputTokens ?? 0;
+        totals.cachedInputTokens += chunk.usage.cachedInputTokens ?? 0;
+        totals.peakStepInputTokens = Math.max(
+          totals.peakStepInputTokens,
+          input,
+        );
+        governor?.recordTokens(input + (chunk.usage.outputTokens ?? 0));
+      }
       if (chunk.text !== undefined) {
         const prefix =
           stepText.length === 0 && parts.length > 0 && chunk.text.length > 0
@@ -252,6 +413,7 @@ export async function runAgentLoop(
       }
       next = await iterator.next();
     }
+    if (!reportedUsage) governor?.recordTokens(undefined);
     if (stepText.length > 0) parts.push(stepText);
     const calls = next.value;
     if (calls.length === 0) {
@@ -260,16 +422,24 @@ export async function runAgentLoop(
         steps: step,
         toolCalls,
         stopReason: "completed",
+        usage: usage(),
       };
     }
     const results = [];
     for (const call of calls) {
       abortIfNeeded(options.signal);
+      const reservation = governor?.reserveToolCall();
+      if (reservation?.ok === false)
+        return stopForBudget(step, reservation.resource);
       toolCalls += 1;
-      results.push({
-        callId: call.id,
-        content: bounded(await executeCall(call, options)),
-      });
+      try {
+        results.push({
+          callId: call.id,
+          content: bounded(await executeCall(call, options)),
+        });
+      } finally {
+        if (reservation?.ok === true) reservation.lease.release();
+      }
     }
     conversation.addToolResults(results);
   }
@@ -278,6 +448,7 @@ export async function runAgentLoop(
     steps: maxSteps,
     toolCalls,
     stopReason: "max-steps",
+    usage: usage(),
   };
 }
 

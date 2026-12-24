@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
+  CheckpointOwnerRegistry,
   applySelectedHunks,
+  checkpointBytesEntry,
+  decodeCheckpointBytes,
   contentHash as textHash,
   toRevertHunks,
   type CheckpointManifest,
@@ -46,8 +47,6 @@ export interface ReviewServiceOptions {
 
 class ReviewConflict extends Error {}
 
-const BASE64_PREFIX = "b64:";
-
 function bytesHash(bytes: Buffer | undefined): string | undefined {
   return bytes === undefined
     ? undefined
@@ -79,11 +78,13 @@ export class ReviewService {
   readonly #files = new Map<string, StagedFile>();
   /** Distinguishes this window's checkpoints from ones a crashed window left behind. */
   readonly #ownerId = randomUUID();
+  readonly #owners: CheckpointOwnerRegistry;
   #checkpointId: string | undefined;
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: ReviewServiceOptions) {
     this.#options = options;
+    this.#owners = new CheckpointOwnerRegistry(options.ownersDirectory);
   }
 
   get files(): readonly StagedFile[] {
@@ -234,7 +235,7 @@ export class ReviewService {
         manifest.sessionId !== this.#ownerId &&
         manifest.workspaceRoot === this.#options.projectRoot &&
         manifest.paths.length > 0 &&
-        !(await this.#ownerAlive(manifest.sessionId))
+        !(await this.#owners.isAlive(manifest.sessionId))
       )
         orphans.push(manifest);
     return orphans;
@@ -242,28 +243,7 @@ export class ReviewService {
 
   /** Releases this window's ownership; the checkpoint stays for recovery in a later window. */
   async release(): Promise<void> {
-    await rm(this.#ownerFile(this.#ownerId), { force: true }).catch(
-      () => undefined,
-    );
-  }
-
-  /** Another window on the same project keeps its review: its process is still running. */
-  async #ownerAlive(ownerId: string): Promise<boolean> {
-    if (!/^[0-9a-f-]{36}$/u.test(ownerId)) return false;
-    try {
-      const raw = JSON.parse(
-        await readFile(this.#ownerFile(ownerId), "utf8"),
-      ) as { pid?: unknown };
-      if (typeof raw.pid !== "number") return false;
-      process.kill(raw.pid, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException | undefined)?.code === "EPERM";
-    }
-  }
-
-  #ownerFile(ownerId: string): string {
-    return join(this.#options.ownersDirectory, `${ownerId}.json`);
+    await this.#owners.release(this.#ownerId);
   }
 
   /** Crash recovery: restores every original in an orphaned checkpoint, or discards it. */
@@ -286,9 +266,7 @@ export class ReviewService {
         }
       }
       await checkpoints.delete(id);
-      await rm(this.#ownerFile(manifest.sessionId), { force: true }).catch(
-        () => undefined,
-      );
+      await this.#owners.release(manifest.sessionId);
       logger.log("info", "review.recovery.completed", {
         decision: action,
         count: restored,
@@ -479,11 +457,7 @@ export class ReviewService {
     original: Buffer | undefined,
   ): Promise<void> {
     const { checkpoints, projectRoot } = this.#options;
-    const entry = {
-      path,
-      content: encodeCheckpoint(original),
-      hash: bytesHash(original),
-    };
+    const entry = checkpointBytesEntry(path, original);
     if (
       this.#checkpointId !== undefined &&
       (await checkpoints.manifest(this.#checkpointId))
@@ -492,11 +466,7 @@ export class ReviewService {
       return;
     }
     const id = `cp-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-    await mkdir(this.#options.ownersDirectory, { recursive: true });
-    await writeFile(
-      this.#ownerFile(this.#ownerId),
-      JSON.stringify({ pid: process.pid }),
-    );
+    await this.#owners.register(this.#ownerId);
     await checkpoints.create(id, this.#ownerId, projectRoot, [entry]);
     this.#checkpointId = id;
   }
@@ -512,20 +482,8 @@ export class ReviewService {
   }
 }
 
-function encodeCheckpoint(bytes: Buffer | undefined): string | undefined {
-  return bytes === undefined
-    ? undefined
-    : `${BASE64_PREFIX}${bytes.toString("base64")}`;
-}
-
-export function decodeCheckpoint(
-  content: string | undefined,
-): Buffer | undefined {
-  if (content === undefined) return undefined;
-  return content.startsWith(BASE64_PREFIX)
-    ? Buffer.from(content.slice(BASE64_PREFIX.length), "base64")
-    : Buffer.from(content, "utf8");
-}
+/** Byte-exact checkpoint decoding; shared with NexaCommons. */
+export const decodeCheckpoint = decodeCheckpointBytes;
 
 function userReason(error: unknown): string {
   if (error instanceof ReviewConflict) return error.message;

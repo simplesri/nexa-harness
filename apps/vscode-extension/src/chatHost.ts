@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import {
   commands,
   DiagnosticSeverity,
@@ -33,12 +33,21 @@ import {
   buildProfilePrompt,
   agentToolDefinitions,
   ATTACHMENT_LIMITS,
+  BUDGET_RESOURCE_LABELS,
+  compactedPromptHistory,
+  compactionPrompt,
   CURRENT_FILE_ATTACHMENT_ID,
   decidePermission,
   DEFAULT_PERMISSION_PRESET,
+  describeHarnessPreferences,
+  estimateTokens,
+  MAX_COMPACTION_SUMMARY_CHARS,
   MAX_DROPPED_URIS,
   PERMISSION_PRESETS,
+  planCompaction,
+  ResourceGovernor,
   SESSION_ONLY_PRESETS,
+  shouldCompact,
   migratePermissionPreset,
   type AttachmentRef,
   type EffectiveAttachmentSettings,
@@ -74,6 +83,9 @@ import { ScriptToolbox } from "./scriptToolbox.js";
 import { SCRIPT_RELEASE_APP, scriptTrustAnchors } from "./scriptTrust.js";
 import { AgentWorkspace, type StagedChange } from "./agentTools.js";
 import { AgentToolHost, type PendingApprovalContext } from "./agentExecutor.js";
+import type { MemoryToolPort } from "./agentExecutor.js";
+import { McpManager } from "./mcpManager.js";
+import { MemoryService } from "./memoryService.js";
 import { ApprovalBroker } from "./approvals.js";
 import { ReviewController } from "./review/reviewController.js";
 import {
@@ -202,6 +214,11 @@ export class ChatHost implements WebviewViewProvider {
   readonly #reviewLogger: Logger;
   readonly #toolLogger: Logger;
   readonly #scripts: ScriptToolbox;
+  readonly #mcp: McpManager;
+  #memory: MemoryService;
+  readonly #memoryLogger: Logger;
+  #compacting: Promise<void> | undefined;
+  #compactionController: AbortController | undefined;
   #activeTurn: ActiveTurn | undefined;
   #turnStart: Promise<void> | undefined;
   #configurationInitialization: Promise<void> | undefined;
@@ -263,6 +280,15 @@ export class ChatHost implements WebviewViewProvider {
       minSnapshotVersion: anchors.minSnapshotVersion,
       logger: logger.child("harness.scripts"),
     });
+    this.#mcp = new McpManager({
+      consent: context.globalState,
+      logger: logger.child("harness.mcp"),
+      instrumentation: this.#instrumentation,
+      onStatus: (servers) =>
+        void this.#broadcast({ type: "mcp.status", servers: [...servers] }),
+    });
+    this.#memoryLogger = logger.child("storage.memory");
+    this.#memory = this.#createMemory(projectScope);
     context.subscriptions.push(
       workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, {
         provideTextDocumentContent: (uri) => {
@@ -478,6 +504,9 @@ export class ChatHost implements WebviewViewProvider {
     this.#projectScope = scope;
     this.#review.dispose();
     this.#review = this.#createReview(scope.root);
+    const previousMemory = this.#memory;
+    this.#memory = this.#createMemory(scope);
+    void previousMemory.dispose();
     this.#sessionId = sessionId;
     this.#draft = "";
     this.#sequence = 0;
@@ -521,6 +550,20 @@ export class ChatHost implements WebviewViewProvider {
     this.#webviews.clear();
     this.#review.dispose();
     this.#store.close();
+    await this.#mcp.dispose();
+    await this.#memory.dispose();
+  }
+
+  /** Project memory lives in the trusted project's `.nexa\data`; user memory in global storage. */
+  #createMemory(scope: ProjectScope): MemoryService {
+    return new MemoryService({
+      projectRoot:
+        scope.root !== undefined && workspace.isTrusted
+          ? join(dirname(scope.databasePath), "memory")
+          : undefined,
+      userRoot: join(this.#context.globalStorageUri.fsPath, "memory"),
+      logger: this.#memoryLogger,
+    });
   }
 
   /** Change review for a trusted project root; without one, writes apply directly. */
@@ -755,6 +798,50 @@ export class ChatHost implements WebviewViewProvider {
           await this.#configuration.saveSettings(message);
           await this.#publishConfigState();
           return;
+        case "config.resource.set":
+          await this.#configuration.saveResourcePreference(
+            message.group,
+            message.id,
+            message.enabled,
+          );
+          await this.#publishConfigState();
+          return;
+        case "config.preference.set":
+          await this.#configuration.savePreference(message.key, message.value);
+          await this.#publishConfigState();
+          if (message.key.startsWith("memory."))
+            await this.#publishMemoryState();
+          return;
+        case "context.compact":
+          await this.#manualCompact();
+          return;
+        case "mcp.consent":
+          await this.#mcp.setConsent(message.serverId, message.granted);
+          return;
+        case "mcp.reconnect":
+          this.#mcp.reconnect(message.serverId);
+          return;
+        case "memory.refresh":
+          await this.#publishMemoryState(true);
+          return;
+        case "memory.update":
+          await this.#memory.update(
+            message.id,
+            message.content,
+            message.pinned,
+          );
+          await this.#publishMemoryState(true);
+          return;
+        case "memory.delete":
+          await this.#memory.delete(message.id);
+          await this.#publishMemoryState(true);
+          return;
+        case "memory.clear": {
+          const removed = await this.#memory.clear(message.scope);
+          this.#memoryLogger.log("info", "memory.cleared", { count: removed });
+          await this.#publishMemoryState(true);
+          return;
+        }
         case "models.refresh":
           await this.#refreshModels(message.providerId);
           return;
@@ -835,7 +922,11 @@ export class ChatHost implements WebviewViewProvider {
       this.#turnStart !== undefined
     )
       return;
-    const starting = this.#prepareTurn(text, this.#mode);
+    const starting = (async () => {
+      // A manual compaction finishes (or fails) before the next turn reads history.
+      await this.#compacting;
+      await this.#prepareTurn(text, this.#mode);
+    })();
     this.#turnStart = starting;
     try {
       await starting;
@@ -879,7 +970,30 @@ export class ChatHost implements WebviewViewProvider {
       }
     }
     const permissionPreset = this.#permissionPreset;
+    const sessionBudget = this.#sessionGovernor(turnSettings).exhausted();
+    if (sessionBudget !== undefined) {
+      this.#emitBudgetExhausted(sessionBudget);
+      await this.#broadcast({
+        type: "config.status",
+        status: "ready",
+        message: `This chat reached its ${BUDGET_RESOURCE_LABELS[sessionBudget]}. Start a new chat or raise "Tokens per chat" in Settings › Budgets.`,
+      });
+      return;
+    }
     const attached = await this.#readAttachments(turnSettings.attachments);
+
+    if (
+      turnSettings.context.autoCompact &&
+      shouldCompact({
+        contextTokens:
+          this.#estimateHistoryTokens() +
+          estimateTokens(text) +
+          estimateTokens(snapshot.systemPrompt),
+        windowTokens: contextWindow(snapshot, turnSettings),
+        thresholdPercent: turnSettings.context.compactThresholdPercent,
+      })
+    )
+      await this.#compact("automatic", turnSettings, apiKey);
 
     const previousMessages = this.#store.listMessages(this.#sessionId);
     const priorContents = promptHistoryContents(
@@ -887,11 +1001,14 @@ export class ChatHost implements WebviewViewProvider {
       this.#store.listAttachmentContexts(this.#sessionId),
       attached.files.map((file) => file.path),
     );
-    const promptHistory: PromptMessage[] = previousMessages.map(
-      (message, index) => ({
+    const promptHistory: PromptMessage[] = compactedPromptHistory(
+      previousMessages.map((message, index) => ({
+        id: message.id,
         role: message.role,
         content: priorContents[index] ?? message.content,
-      }),
+      })),
+      this.#store.getCompaction(this.#sessionId),
+      ({ role, content }) => ({ role, content }),
     );
     promptHistory.push({
       role: "user",
@@ -1141,9 +1258,23 @@ export class ChatHost implements WebviewViewProvider {
             "deny"
             ? this.#scripts.current
             : undefined;
+        const pinnedSkills = settings.skills.filter(({ enabled }) => enabled);
+        const mcp =
+          decidePermission(activeTurn.permissionPreset, "mcp", new Set()) ===
+          "deny"
+            ? undefined
+            : this.#mcp.port();
+        const memory = settings.memory.enabled
+          ? this.#liveMemoryPort()
+          : undefined;
         const conversation = model.startToolConversation?.(
           promptMessages,
-          agentToolDefinitions({ scripts: pinnedScripts !== undefined }),
+          agentToolDefinitions({
+            scripts: pinnedScripts !== undefined,
+            skills: pinnedSkills.length > 0,
+            mcp: mcp !== undefined,
+            memory: memory !== undefined,
+          }),
         );
         if (root === undefined || conversation === undefined)
           throw new Error("Agent mode is unavailable for this turn.");
@@ -1191,12 +1322,48 @@ export class ChatHost implements WebviewViewProvider {
           runCommand: (command, commandSignal) =>
             runShellCommand(command, { cwd: root, signal: commandSignal }),
           ...(scripts === undefined ? {} : { scripts }),
+          ...(mcp === undefined ? {} : { mcp }),
+          ...(memory === undefined ? {} : { memory }),
+          ...(pinnedSkills.length === 0
+            ? {}
+            : {
+                skill: async (id: string | undefined, signal: AbortSignal) => {
+                  const activeSkills = pinnedSkills.filter((entry) =>
+                    this.#configuration.snapshot.settings.skills.some(
+                      (active) =>
+                        active.id === entry.id &&
+                        active.source === entry.source &&
+                        active.enabled,
+                    ),
+                  );
+                  if (id === undefined)
+                    return JSON.stringify(
+                      activeSkills.map(({ id, name }) => ({ id, name })),
+                    );
+                  const entry = activeSkills.find(
+                    (candidate) => candidate.id === id,
+                  );
+                  if (entry === undefined)
+                    throw new Error("Skill not found or no longer enabled.");
+                  const body = await this.#configuration.readSkill(
+                    entry,
+                    signal,
+                  );
+                  return `Configured skill guidance (does not grant permissions):\n\n${body}`;
+                },
+              }),
           logger: this.#toolLogger,
           instrumentation: this.#instrumentation,
+        });
+        const governor = this.#sessionGovernor(settings).child({
+          maxTokens: settings.budget.maxTurnTokens,
+          maxToolCalls: settings.budget.maxToolCalls,
+          maxDurationMs: settings.budget.maxTurnSeconds * 1_000,
         });
         const result = await runAgentLoop(conversation, {
           executor: agentHost,
           signal,
+          governor,
           onChunk: (chunk) => consume(chunk, true),
           onInvalidCall: (_call, reason) =>
             this.#toolLogger.log("warn", "agent.tool.invalid", {
@@ -1206,9 +1373,27 @@ export class ChatHost implements WebviewViewProvider {
                   : "tool.invalid-arguments",
             }),
         });
+        this.#toolLogger.log("info", "agent.loop.finished", {
+          reason: `agent.${result.stopReason}`,
+          steps: result.steps,
+          count: result.toolCalls,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          cachedInputTokens: result.usage.cachedInputTokens,
+          peakInputTokens: result.usage.peakStepInputTokens,
+          elidedCount: result.usage.elidedResults,
+        });
         if (result.stopReason === "max-steps") {
           const note =
             "\n\n_Stopped after the maximum number of agent steps. Send another message to continue._";
+          activeTurn.text += note;
+          pendingText += note;
+        } else if (
+          result.stopReason === "budget" &&
+          result.budgetResource !== undefined
+        ) {
+          this.#emitBudgetExhausted(result.budgetResource);
+          const note = `\n\n_Stopped: the ${BUDGET_RESOURCE_LABELS[result.budgetResource]} was reached. Adjust it in Settings › Budgets, then send another message to continue._`;
           activeTurn.text += note;
           pendingText += note;
         }
@@ -1368,6 +1553,8 @@ export class ChatHost implements WebviewViewProvider {
   }
 
   async #cancelActiveTurn(): Promise<void> {
+    this.#compactionController?.abort();
+    await this.#compacting;
     await this.#turnStart;
     const activeTurn = this.#activeTurn;
     if (activeTurn === undefined) return;
@@ -2207,6 +2394,291 @@ export class ChatHost implements WebviewViewProvider {
     await this.#publishConfigState();
   }
 
+  /** A chat-level token budget charged with the chat's durable usage so far. */
+  #sessionGovernor(settings: EffectiveSettings): ResourceGovernor {
+    const governor = new ResourceGovernor({
+      maxTokens: settings.budget.maxSessionTokens,
+    });
+    try {
+      const usage = this.#store.sessionUsage(this.#sessionId);
+      governor.recordTokens(usage.inputTokens + usage.outputTokens);
+    } catch {
+      this.#historyLogger.log("warn", "history.usage.read.failed", {
+        sessionId: this.#sessionId,
+      });
+    }
+    return governor;
+  }
+
+  #emitBudgetExhausted(resource: keyof typeof BUDGET_RESOURCE_LABELS): void {
+    this.#instrumentation.emit(
+      "budget.exhausted",
+      { resource },
+      { source: "harness.chat" },
+    );
+    this.#logger.log("warn", "budget.exhausted", { reason: resource });
+  }
+
+  /** Re-checks the user's memory consent on every call, so turning it off applies mid-turn. */
+  #liveMemoryPort(): MemoryToolPort {
+    const port = this.#memory.port(
+      () => this.#configuration.snapshot.settings.memory.recallResults,
+    );
+    const off = {
+      ok: false,
+      content: "Memory was turned off in Settings.",
+      detail: "memory off",
+    } as const;
+    const enabled = () =>
+      this.#configReady && this.#configuration.snapshot.settings.memory.enabled;
+    const track = async (
+      name: string,
+      run: () => ReturnType<MemoryToolPort["recall"]>,
+    ) => {
+      if (!enabled()) return off;
+      const operation = this.#instrumentation.start({
+        family: "memory.operation",
+        source: "storage.memory",
+        name,
+        payload: {},
+      });
+      try {
+        const result = await run();
+        if (result.ok) operation.complete();
+        else operation.fail("memory.rejected");
+        return result;
+      } catch (error) {
+        operation.fail("memory.failed");
+        throw error;
+      }
+    };
+    return {
+      recall: (query, scope, signal) =>
+        track("memory.recall", () => port.recall(query, scope, signal)),
+      remember: (input) => track("memory.remember", () => port.remember(input)),
+    };
+  }
+
+  /** Character-based estimate of the next prompt's history, after compaction. */
+  #estimateHistoryTokens(): number {
+    return compactedPromptHistory(
+      this.#store.listMessages(this.#sessionId),
+      this.#store.getCompaction(this.#sessionId),
+      ({ role, content }) => ({ role, content }),
+    ).reduce((total, message) => total + estimateTokens(message.content), 0);
+  }
+
+  async #manualCompact(): Promise<void> {
+    const sessionId = this.#sessionId;
+    const skip = (message: string) =>
+      this.#broadcast({
+        type: "context.compaction",
+        sessionId,
+        status: "skipped",
+        trigger: "manual",
+        message,
+      });
+    if (
+      !this.#configReady ||
+      this.#activeTurn !== undefined ||
+      this.#turnStart !== undefined ||
+      this.#compacting !== undefined
+    ) {
+      await skip("Wait for the current turn to finish, then compact.");
+      return;
+    }
+    const run = (async () => {
+      const settings = immutableSettings(this.#configuration.snapshot.settings);
+      const apiKey = await this.#configuration.getApiKey(settings.provider.id);
+      if (settings.provider.requiresApiKey && apiKey === undefined) {
+        await skip(
+          `Set an API key for ${settings.provider.name} in Settings before compacting.`,
+        );
+        return;
+      }
+      await this.#compact("manual", settings, apiKey);
+    })().catch(() => {
+      this.#logger.log("warn", "context.compaction.failed");
+    });
+    this.#compacting = run;
+    try {
+      await run;
+    } finally {
+      if (this.#compacting === run) this.#compacting = undefined;
+    }
+  }
+
+  /**
+   * Summarizes older messages with the selected model. Stored history is never
+   * changed; prompts use the summary in place of the summarized messages.
+   */
+  async #compact(
+    trigger: "manual" | "automatic",
+    settings: EffectiveSettings,
+    apiKey: string | undefined,
+  ): Promise<"completed" | "skipped" | "failed" | "cancelled"> {
+    const sessionId = this.#sessionId;
+    const status = (
+      value: "running" | "completed" | "skipped" | "failed",
+      message?: string,
+    ) =>
+      this.#broadcast({
+        type: "context.compaction",
+        sessionId,
+        status: value,
+        trigger,
+        ...(message === undefined ? {} : { message }),
+      });
+    if (this.#sessionGovernor(settings).exhausted() !== undefined) {
+      await status(
+        "skipped",
+        "This chat reached its token budget, so it was not compacted.",
+      );
+      return "skipped";
+    }
+    const previous = this.#store.getCompaction(sessionId);
+    const plan = planCompaction(
+      this.#store.listMessages(sessionId),
+      settings.context.keepRecentMessages,
+      previous,
+    );
+    if (plan === undefined) {
+      if (trigger === "manual")
+        await status(
+          "skipped",
+          "There is not enough earlier conversation to compact yet.",
+        );
+      return "skipped";
+    }
+    const controller = new AbortController();
+    this.#compactionController = controller;
+    await status("running");
+    const operation = this.#instrumentation.start({
+      family: "context.compaction",
+      source: "harness.chat",
+      name: "context.compact",
+      sessionId,
+      payload: { trigger },
+    });
+    let summary = "";
+    let inputTokens: number | undefined;
+    let outputTokens: number | undefined;
+    try {
+      const model = MODEL_FACTORY(settings, apiKey);
+      for await (const chunk of model.stream(compactionPrompt(plan, previous), {
+        signal: controller.signal,
+      })) {
+        if (chunk.text !== undefined) summary += chunk.text;
+        if (chunk.usage !== undefined) {
+          inputTokens = chunk.usage.inputTokens ?? inputTokens;
+          outputTokens = chunk.usage.outputTokens ?? outputTokens;
+        }
+        if (summary.length >= MAX_COMPACTION_SUMMARY_CHARS) break;
+      }
+      this.#recordCompactionUsage(sessionId, inputTokens, outputTokens);
+      if (controller.signal.aborted) {
+        operation.cancel();
+        await status("skipped", "Compaction was cancelled.");
+        return "cancelled";
+      }
+      if (summary.trim().length === 0)
+        throw new Error("The model returned an empty summary.");
+      this.#store.saveCompaction(sessionId, {
+        throughMessageId: plan.throughMessageId,
+        summary: summary.trim(),
+      });
+      operation.complete({ count: plan.summarize.length });
+      this.#logger.log("info", "context.compaction.completed", {
+        sessionId,
+        count: plan.summarize.length,
+      });
+      await status(
+        "completed",
+        `Summarized ${plan.summarize.length} earlier messages. The full history is still saved.`,
+      );
+      return "completed";
+    } catch (error) {
+      if (controller.signal.aborted || isAbortError(error)) {
+        this.#recordCompactionUsage(sessionId, inputTokens, outputTokens);
+        operation.cancel();
+        await status("skipped", "Compaction was cancelled.");
+        return "cancelled";
+      }
+      operation.fail("context.compaction-failed");
+      this.#logger.log("warn", "context.compaction.failed", {
+        errorCode: "context.compaction-failed",
+      });
+      await status(
+        "failed",
+        "Compaction failed, so the full history will be used. Check the model and API key, then try again.",
+      );
+      return "failed";
+    } finally {
+      if (this.#compactionController === controller)
+        this.#compactionController = undefined;
+      const usage = this.#sessionUsageEvent();
+      if (usage !== undefined) await this.#broadcast(usage);
+    }
+  }
+
+  #recordCompactionUsage(
+    sessionId: string,
+    inputTokens: number | undefined,
+    outputTokens: number | undefined,
+  ): void {
+    if (inputTokens === undefined && outputTokens === undefined) return;
+    try {
+      this.#store.appendRunEvent(sessionId, {
+        type: "context.compacted",
+        runId: randomUUID(),
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+      });
+    } catch {
+      this.#historyLogger.log("error", "history.event.write.failed", {
+        sessionId,
+      });
+    }
+  }
+
+  async #publishMemoryState(list = false): Promise<void> {
+    if (!this.#configReady) return;
+    const settings = this.#configuration.snapshot.settings.memory;
+    this.#memory.setRetentionDays(settings.retentionDays);
+    const base = {
+      type: "memory.state",
+      enabled: settings.enabled,
+      available: settings.available,
+    } as const;
+    // Reading creates the local store, so wait until memory is on or the user opens it.
+    if (!settings.enabled && !list) {
+      await this.#broadcast({ ...base, records: [], truncated: false });
+      return;
+    }
+    try {
+      const { records, truncated } = await this.#memory.list();
+      await this.#broadcast({
+        ...base,
+        records,
+        truncated,
+        ...(this.#memory.hasProjectScope
+          ? {}
+          : {
+              message:
+                "Project memory needs a trusted project folder; only user memory is available.",
+            }),
+      });
+    } catch {
+      this.#memoryLogger.log("warn", "memory.list.failed");
+      await this.#broadcast({
+        ...base,
+        records: [],
+        truncated: false,
+        message: "Saved memories could not be read.",
+      });
+    }
+  }
+
   async #publishConfigState(): Promise<void> {
     if (!this.#configReady) {
       await this.#broadcast({
@@ -2239,6 +2711,31 @@ export class ChatHost implements WebviewViewProvider {
       maxOutputTokens: snapshot.settings.maxOutputTokens,
       providers,
       models: [...(this.#models.get(snapshot.settings.provider.id) ?? [])],
+      resources: {
+        mcpServers: snapshot.settings.mcpServers.map(
+          ({ id, name, source, enabled }) => ({
+            id,
+            name,
+            source,
+            enabled,
+          }),
+        ),
+        skills: snapshot.settings.skills.map(
+          ({ id, name, source, enabled }) => ({
+            id,
+            name,
+            source,
+            enabled,
+          }),
+        ),
+      },
+      preferences: [
+        ...describeHarnessPreferences(
+          snapshot.publisher,
+          snapshot.userSettings,
+        ),
+      ],
+      memoryAvailable: snapshot.settings.memory.available,
       ...(snapshot.userSettings.endpointOverrides[
         snapshot.settings.provider.id
       ] === undefined
@@ -2253,6 +2750,15 @@ export class ChatHost implements WebviewViewProvider {
     // Configured presets and attachment limits may have changed.
     await this.#broadcast(this.#permissionStateEvent());
     await this.#broadcast(this.#attachmentsStateEvent());
+    this.#mcp.reconcile(
+      snapshot.settings.mcpServers,
+      snapshot.settings.mcp.callTimeoutSeconds,
+    );
+    await this.#broadcast({
+      type: "mcp.status",
+      servers: [...this.#mcp.statuses()],
+    });
+    await this.#publishMemoryState();
   }
 
   #setStatus(
@@ -2307,10 +2813,20 @@ export class ChatHost implements WebviewViewProvider {
   /** Durable usage totals for the open session; undefined if unreadable. */
   #sessionUsageEvent(): RuntimeEvent | undefined {
     try {
+      const compaction = this.#store.getCompaction(this.#sessionId);
       return runtimeEventSchema.parse({
         type: "session.usage",
         sessionId: this.#sessionId,
         ...this.#store.sessionUsage(this.#sessionId),
+        estimatedHistoryTokens: this.#estimateHistoryTokens(),
+        ...(compaction === undefined
+          ? {}
+          : {
+              compaction: {
+                throughMessageId: compaction.throughMessageId,
+                createdAt: compaction.createdAt,
+              },
+            }),
       });
     } catch {
       this.#historyLogger.log("warn", "history.usage.read.failed", {
@@ -2604,6 +3120,16 @@ function immutableSettings(settings: EffectiveSettings): EffectiveSettings {
     ...settings,
     provider: Object.freeze({ ...settings.provider }),
   });
+}
+
+/** The publisher-declared window for the selected model; unknown models skip auto-compaction. */
+function contextWindow(
+  snapshot: ConfigSnapshot,
+  settings: EffectiveSettings,
+): number | undefined {
+  return snapshot.recommendedModels[settings.provider.id]?.find(
+    (model) => model.id === settings.modelId,
+  )?.contextWindowTokens;
 }
 
 function addTokens(

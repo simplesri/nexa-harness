@@ -95,7 +95,38 @@ test.beforeEach(async ({ page }) => {
       },
     ],
     models: ["deepseek-chat"],
+    resources: {
+      mcpServers: [
+        {
+          id: "example",
+          name: "Example server",
+          source: "publisher",
+          enabled: true,
+        },
+      ],
+      skills: [
+        { id: "review", name: "Review guide", source: "user", enabled: false },
+      ],
+    },
   });
+});
+
+test("renders effective resource preferences and sends only a user override", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const server = page.getByRole("checkbox", { name: "Example server" });
+  const skill = page.getByRole("checkbox", { name: "Review guide" });
+  await expect(server).toBeChecked();
+  await expect(skill).not.toBeChecked();
+  await server.click();
+  expect(await lastSent(page, "config.resource.set")).toEqual({
+    type: "config.resource.set",
+    group: "mcpServers",
+    id: "example",
+    enabled: false,
+  });
+  await expect(server).toBeChecked();
 });
 
 test("opens file references and loads earlier messages", async ({ page }) => {

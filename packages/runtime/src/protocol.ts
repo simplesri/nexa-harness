@@ -8,6 +8,7 @@ import {
   type WebviewDiagnosticCode,
 } from "./observability/events.js";
 import { SETTING_LIMITS } from "./settings.js";
+import { HARNESS_PREFERENCE_KEYS } from "./harnessSettings.js";
 import { REVIEW_MODES, REVIEW_VIEWS } from "./configuration.js";
 import {
   GRANTABLE_OPERATIONS,
@@ -20,8 +21,94 @@ export * from "./observability/levels.js";
 export * from "./observability/projection.js";
 export * from "./permissions.js";
 export * from "./settings.js";
+export {
+  HARNESS_PREFERENCE_DESCRIPTORS,
+  HARNESS_SECTIONS,
+  type HarnessPreferenceDescriptor,
+  type HarnessPreferenceKey,
+  type HarnessSection,
+} from "./harnessSettings.js";
 
 export const PROTOCOL_VERSION = 1;
+export const RESOURCE_SETTING_GROUPS = ["mcpServers", "skills"] as const;
+export type ResourceSettingGroup = (typeof RESOURCE_SETTING_GROUPS)[number];
+const resourceSettingIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+const resourceSettingViewSchema = z
+  .object({
+    id: resourceSettingIdSchema,
+    name: z.string().min(1).max(128),
+    source: z.enum(["publisher", "user"]),
+    enabled: z.boolean(),
+  })
+  .strict();
+export type ResourceSettingView = z.infer<typeof resourceSettingViewSchema>;
+
+export const MAX_MEMORY_VIEW_RECORDS = 500;
+export const MAX_MEMORY_CONTENT_CHARS = 2_000;
+export const MEMORY_SCOPES = ["project", "user"] as const;
+export type MemoryScope = (typeof MEMORY_SCOPES)[number];
+export const MEMORY_CATEGORIES = [
+  "preference",
+  "architecture-decision",
+  "constraint",
+  "convention",
+  "troubleshooting-lesson",
+] as const;
+export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
+const memoryIdSchema = z.string().min(1).max(128);
+
+const preferenceViewSchema = z
+  .object({
+    key: z.enum(HARNESS_PREFERENCE_KEYS),
+    value: z.union([z.number(), z.boolean()]),
+    source: z.enum(["user", "publisher", "default"]),
+  })
+  .strict();
+export type PreferenceView = z.infer<typeof preferenceViewSchema>;
+
+export const MCP_SERVER_STATES = [
+  "disabled",
+  "needs-consent",
+  "connecting",
+  "connected",
+  "failed",
+] as const;
+export type McpServerState = (typeof MCP_SERVER_STATES)[number];
+const mcpServerStatusSchema = z
+  .object({
+    id: resourceSettingIdSchema,
+    name: z.string().min(1).max(128),
+    /** Origin only; never credentials, path or query. */
+    origin: z.string().max(256),
+    state: z.enum(MCP_SERVER_STATES),
+    consented: z.boolean(),
+    toolCount: z.number().int().nonnegative().max(10_000),
+    message: z.string().max(500).optional(),
+  })
+  .strict();
+export type McpServerStatus = z.infer<typeof mcpServerStatusSchema>;
+
+const memoryRecordViewSchema = z
+  .object({
+    id: memoryIdSchema,
+    scope: z.enum(MEMORY_SCOPES),
+    category: z.enum(MEMORY_CATEGORIES),
+    content: z.string().max(MAX_MEMORY_CONTENT_CHARS),
+    pinned: z.boolean(),
+    source: z.string().max(128),
+    createdAt: z.string().max(64),
+    updatedAt: z.string().max(64),
+  })
+  .strict();
+export type MemoryRecordView = z.infer<typeof memoryRecordViewSchema>;
+
+export const COMPACTION_STATUSES = [
+  "running",
+  "completed",
+  "skipped",
+  "failed",
+] as const;
+export type CompactionStatus = (typeof COMPACTION_STATUSES)[number];
 export const OBSERVER_PROTOCOL_VERSION = 1;
 export const MAX_OBSERVER_BATCH = 500;
 export const MAX_LOG_PAGE = 200;
@@ -235,6 +322,16 @@ export const sessionUsageSchema = z
       })
       .strict()
       .optional(),
+    /** Character-based estimate of the next prompt history; never provider-reported. */
+    estimatedHistoryTokens: tokenCountSchema.optional(),
+    /** Present when older messages are replaced by a summary in prompts. */
+    compaction: z
+      .object({
+        throughMessageId: idSchema,
+        createdAt: z.string().datetime(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -320,6 +417,49 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("chat.cancel") }).strict(),
   z.object({ type: z.literal("session.new") }).strict(),
   z.object({ type: z.literal("config.retry") }).strict(),
+  z
+    .object({
+      type: z.literal("config.resource.set"),
+      group: z.enum(RESOURCE_SETTING_GROUPS),
+      id: resourceSettingIdSchema,
+      enabled: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("config.preference.set"),
+      key: z.enum(HARNESS_PREFERENCE_KEYS),
+      /** `null` clears the user override and falls back to publisher or default. */
+      value: z.union([z.number(), z.boolean(), z.null()]),
+    })
+    .strict(),
+  z.object({ type: z.literal("context.compact") }).strict(),
+  z
+    .object({
+      type: z.literal("mcp.consent"),
+      serverId: resourceSettingIdSchema,
+      granted: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("mcp.reconnect"),
+      serverId: resourceSettingIdSchema,
+    })
+    .strict(),
+  z.object({ type: z.literal("memory.refresh") }).strict(),
+  z
+    .object({
+      type: z.literal("memory.update"),
+      id: memoryIdSchema,
+      content: z.string().trim().min(1).max(MAX_MEMORY_CONTENT_CHARS),
+      pinned: z.boolean(),
+    })
+    .strict(),
+  z.object({ type: z.literal("memory.delete"), id: memoryIdSchema }).strict(),
+  z
+    .object({ type: z.literal("memory.clear"), scope: z.enum(MEMORY_SCOPES) })
+    .strict(),
   z
     .object({
       type: z.literal("config.select"),
@@ -678,7 +818,42 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
         )
         .max(50),
       models: z.array(modelSchema).max(500),
+      resources: z
+        .object({
+          mcpServers: z.array(resourceSettingViewSchema).max(128),
+          skills: z.array(resourceSettingViewSchema).max(128),
+        })
+        .strict()
+        .optional(),
+      preferences: z.array(preferenceViewSchema).max(64).optional(),
+      /** Publisher offers memory; the user must still turn it on. */
+      memoryAvailable: z.boolean().optional(),
       endpointOverride: z.string().max(2_048).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("mcp.status"),
+      servers: z.array(mcpServerStatusSchema).max(128),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("memory.state"),
+      enabled: z.boolean(),
+      available: z.boolean(),
+      records: z.array(memoryRecordViewSchema).max(MAX_MEMORY_VIEW_RECORDS),
+      truncated: z.boolean(),
+      message: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("context.compaction"),
+      sessionId: idSchema,
+      status: z.enum(COMPACTION_STATUSES),
+      trigger: z.enum(["manual", "automatic"]),
+      message: z.string().max(500).optional(),
     })
     .strict(),
   z

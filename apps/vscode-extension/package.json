@@ -313,7 +313,7 @@
   },
   "dependencies": {
     "@nexa-harness/runtime": "workspace:*",
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#37a3ccda3b6776666386c518cfe7f9d397bd736e",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#c9e7a0cff07bcea513e04539a6e4e698f8f3dd7c",
     "pino": "10.4.0"
   },
   "devDependencies": {

@@ -12,6 +12,10 @@ import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatOpenAI } from "@langchain/openai";
 import type { z } from "zod";
 import type { EffectiveSettings } from "./configuration.js";
+import {
+  elideStaleToolResults,
+  type ToolResultEntry,
+} from "./contextEditing.js";
 
 export interface PromptMessage {
   readonly role: "system" | "user" | "assistant";
@@ -21,6 +25,8 @@ export interface PromptMessage {
 export interface ModelUsage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  /** Portion of inputTokens the provider served from its prompt cache. */
+  readonly cachedInputTokens?: number;
 }
 
 export interface ModelChunk {
@@ -52,6 +58,8 @@ export interface ToolCallingConversation {
     readonly signal: AbortSignal;
   }): AsyncGenerator<ModelChunk, readonly ToolCall[]>;
   addToolResults(results: readonly ToolResultMessage[]): void;
+  /** Number of earlier tool results replaced by an elision marker. */
+  elidedResults?(): number;
 }
 
 export interface StreamingChatModel {
@@ -125,22 +133,24 @@ function usageOf(value: unknown): ModelUsage | undefined {
   const usage = value as Record<string, unknown>;
   const inputTokens = usage["input_tokens"];
   const outputTokens = usage["output_tokens"];
-  const result: { inputTokens?: number; outputTokens?: number } = {};
-  if (
-    typeof inputTokens === "number" &&
-    Number.isInteger(inputTokens) &&
-    inputTokens >= 0
-  ) {
-    result.inputTokens = inputTokens;
-  }
-  if (
-    typeof outputTokens === "number" &&
-    Number.isInteger(outputTokens) &&
-    outputTokens >= 0
-  ) {
-    result.outputTokens = outputTokens;
-  }
+  const details = usage["input_token_details"];
+  const cachedInputTokens =
+    typeof details === "object" && details !== null
+      ? (details as Record<string, unknown>)["cache_read"]
+      : undefined;
+  const result: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedInputTokens?: number;
+  } = {};
+  if (isCount(inputTokens)) result.inputTokens = inputTokens;
+  if (isCount(outputTokens)) result.outputTokens = outputTokens;
+  if (isCount(cachedInputTokens)) result.cachedInputTokens = cachedInputTokens;
   return Object.keys(result).length === 0 ? undefined : result;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
 export function createLangChainModelFactory(): ModelFactory {
@@ -202,8 +212,24 @@ export function createLangChainModelFactory(): ModelFactory {
           ),
         );
         const history: BaseMessage[] = langChainMessages(messages);
+        const toolResults: (ToolResultEntry & {
+          readonly index: number;
+          readonly callId: string;
+        })[] = [];
+        let steps = 0;
+        let elided = 0;
         return {
+          elidedResults: () => elided,
           async *step(options) {
+            steps += 1;
+            for (const index of elideStaleToolResults(toolResults, steps)) {
+              const entry = toolResults[index]!;
+              history[entry.index] = new ToolMessage({
+                content: entry.content,
+                tool_call_id: entry.callId,
+              });
+              elided += 1;
+            }
             const stream = await bound.stream(history, {
               signal: options.signal,
             });
@@ -214,7 +240,7 @@ export function createLangChainModelFactory(): ModelFactory {
               if (output !== undefined) yield output;
             }
             if (full === undefined) return [];
-            // The full chunk keeps provider kwargs (for example reasoning_content) for the next request.
+            // The full chunk keeps tool_calls for pairing; LangChain's outbound converter drops reasoning_content.
             history.push(full);
             return (full.tool_calls ?? []).map((call, index) => ({
               id: call.id ?? `call-${history.length}-${index}`,
@@ -224,6 +250,13 @@ export function createLangChainModelFactory(): ModelFactory {
           },
           addToolResults(results) {
             for (const result of results) {
+              toolResults.push({
+                index: history.length,
+                callId: result.callId,
+                step: steps,
+                content: result.content,
+                elided: false,
+              });
               history.push(
                 new ToolMessage({
                   content: result.content,

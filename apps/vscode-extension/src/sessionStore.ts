@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import {
+  openWithCorruptRecovery,
+  runSqliteTransaction,
+} from "@nexa-commons/sdk/storage";
+import {
   conversationMessageSchema,
+  MAX_COMPACTION_SUMMARY_CHARS,
   MAX_PROMPT_PREVIEW_CHARS,
   MAX_SESSION_TITLE_CHARS,
+  type CompactionRecord,
   type ConversationMessage,
   type HistoryPrompt,
   type HistorySession,
@@ -14,7 +20,7 @@ import {
   type SessionUsage,
 } from "@nexa-harness/runtime";
 
-export const HISTORY_SCHEMA_VERSION = 5;
+export const HISTORY_SCHEMA_VERSION = 6;
 
 export type StoredRunEvent =
   | {
@@ -43,6 +49,13 @@ export type StoredRunEvent =
       readonly type: "run.cancelled";
       readonly runId: string;
       readonly durationMs?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+    }
+  | {
+      /** Usage of a compaction request; counted in totals, not as a turn. */
+      readonly type: "context.compacted";
+      readonly runId: string;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
     }
@@ -394,6 +407,47 @@ export class SessionStore {
     return contexts;
   }
 
+  /** The latest compaction summary; prompts use it in place of older messages. */
+  getCompaction(
+    sessionId: string,
+  ): (CompactionRecord & { readonly createdAt: string }) | undefined {
+    const row = this.#database
+      .prepare(
+        "SELECT through_message_id, summary, created_at FROM session_compactions WHERE session_id = ?",
+      )
+      .get(sessionId);
+    if (row === undefined) return undefined;
+    return {
+      throughMessageId: stringColumn(row, "through_message_id"),
+      summary: stringColumn(row, "summary"),
+      createdAt: stringColumn(row, "created_at"),
+    };
+  }
+
+  saveCompaction(
+    sessionId: string,
+    record: CompactionRecord,
+    createdAt = new Date().toISOString(),
+  ): void {
+    this.#transaction(() => {
+      this.#database
+        .prepare(
+          `INSERT INTO session_compactions (session_id, through_message_id, summary, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (session_id) DO UPDATE SET
+             through_message_id = excluded.through_message_id,
+             summary = excluded.summary,
+             created_at = excluded.created_at`,
+        )
+        .run(
+          sessionId,
+          record.throughMessageId,
+          record.summary.slice(0, MAX_COMPACTION_SUMMARY_CHARS),
+          createdAt,
+        );
+    });
+  }
+
   appendMessage(
     sessionId: string,
     message: ConversationMessage,
@@ -488,6 +542,11 @@ export class SessionStore {
       if (event.type === "tool.decision") continue;
       const reportedInput = typeof input === "number" ? input : undefined;
       const reportedOutput = typeof output === "number" ? output : undefined;
+      if (event.type === "context.compacted") {
+        inputTokens += reportedInput ?? 0;
+        outputTokens += reportedOutput ?? 0;
+        continue;
+      }
       if (reportedInput === undefined && reportedOutput === undefined) {
         unreportedTurns += 1;
         continue;
@@ -573,6 +632,12 @@ export class SessionStore {
       );
       CREATE INDEX IF NOT EXISTS messages_role_created
         ON messages (role, created_at DESC, id DESC);
+      CREATE TABLE IF NOT EXISTS session_compactions (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        through_message_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
       // Version 3 added per-turn duration to databases created before it.
       if (!this.#hasColumn("messages", "duration_ms")) {
@@ -702,23 +767,7 @@ export class SessionStore {
   }
 
   #transaction<T>(operation: () => T): T {
-    this.#database.exec("BEGIN IMMEDIATE");
-    try {
-      const result = operation();
-      this.#database.exec("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        this.#database.exec("ROLLBACK");
-      } catch (rollbackError) {
-        throw new AggregateError(
-          [error, rollbackError],
-          "History transaction and rollback both failed.",
-          { cause: rollbackError },
-        );
-      }
-      throw error;
-    }
+    return runSqliteTransaction(this.#database, operation);
   }
 }
 
@@ -726,25 +775,13 @@ export function openSessionStore(databasePath: string): {
   readonly store: SessionStore;
   readonly recoveredFrom?: string;
 } {
-  try {
-    return { store: new SessionStore(databasePath) };
-  } catch (error) {
-    if (!isCorruptDatabase(error) || !existsSync(databasePath)) throw error;
-    const recoveredFrom = `${databasePath}.corrupt-${Date.now()}`;
-    renameSync(databasePath, recoveredFrom);
-    for (const suffix of ["-wal", "-shm"]) {
-      const sidecar = `${databasePath}${suffix}`;
-      if (existsSync(sidecar)) renameSync(sidecar, `${recoveredFrom}${suffix}`);
-    }
-    return { store: new SessionStore(databasePath), recoveredFrom };
-  }
-}
-
-function isCorruptDatabase(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    /not a database|malformed|integrity check/iu.test(error.message)
+  const { value, recoveredFrom } = openWithCorruptRecovery(
+    databasePath,
+    (path) => new SessionStore(path),
   );
+  return recoveredFrom === undefined
+    ? { store: value }
+    : { store: value, recoveredFrom };
 }
 
 function tokenMetadata(event: {
@@ -767,6 +804,7 @@ function eventMetadata(
   const duration =
     event.type === "run.started" ||
     event.type === "tool.decision" ||
+    event.type === "context.compacted" ||
     event.durationMs === undefined
       ? {}
       : { durationMs: event.durationMs };
@@ -788,6 +826,8 @@ function eventMetadata(
     case "run.finished":
     case "run.cancelled":
       return { ...duration, ...tokenMetadata(event) };
+    case "context.compacted":
+      return tokenMetadata(event);
     case "run.failed":
       return {
         errorCode: event.errorCode,
@@ -897,6 +937,7 @@ function eventTypeColumn(
     case "run.failed":
     case "run.cancelled":
     case "tool.decision":
+    case "context.compacted":
       return type;
     default:
       throw new Error(

@@ -76,6 +76,28 @@ export interface MemoryToolPort {
   }): Promise<PortResult>;
 }
 
+/** OKF knowledge port; `content` goes to the model and is never logged. */
+export interface KnowledgeToolPort {
+  search(input: {
+    readonly query: string;
+    readonly scope: "project" | "user" | "both";
+    readonly type: string | undefined;
+    readonly limit: number | undefined;
+  }): Promise<PortResult>;
+  read(input: {
+    readonly scope: "project" | "user";
+    readonly path: string;
+    readonly maxBytes: number | undefined;
+  }): Promise<PortResult>;
+  save(input: {
+    readonly scope: "project" | "user";
+    readonly path: string;
+    readonly content: string;
+    readonly expectedRevision: string | undefined;
+    readonly reason: string | undefined;
+  }): Promise<PortResult>;
+}
+
 export interface AgentExecutorPorts {
   readonly runId: string;
   readonly workspace: AgentWorkspace;
@@ -108,6 +130,8 @@ export interface AgentExecutorPorts {
   readonly mcp?: McpToolPort;
   /** Present only when the user has turned memory on. */
   readonly memory?: MemoryToolPort;
+  /** Present only when OKF knowledge is enabled in settings. */
+  readonly knowledge?: KnowledgeToolPort;
   readonly logger: Logger;
   readonly instrumentation: Instrumentation;
 }
@@ -212,7 +236,7 @@ export class AgentToolHost implements AgentToolExecutor {
         {
           status: "denied",
           content: byCatalog
-            ? "The user's tool catalog blocks this tool. Do not retry it; if it is needed, ask the user to change it with “Nexa: Manage Tool Catalog”."
+            ? "The user's tool catalog blocks this tool. Do not retry it; if it is needed, ask the user to change it with â€œNexa: Manage Tool Catalogâ€."
             : `The "${this.#denyingPreset(call.operation)}" permission preset does not allow ${call.operation} operations.`,
         },
         byCatalog
@@ -321,7 +345,11 @@ export class AgentToolHost implements AgentToolExecutor {
         );
       }
 
-      if (call.operation === "mcp" || call.operation === "memory") {
+      if (
+        call.operation === "mcp" ||
+        call.operation === "memory" ||
+        call.name === "knowledge_save"
+      ) {
         const approved = await this.#approve(
           call,
           decision,
@@ -556,6 +584,30 @@ export class AgentToolHost implements AgentToolExecutor {
         if (!result.ok) throw new AgentToolError(result.content, "invalid");
         return { content: result.content, detail: result.detail };
       }
+      case "knowledge_search": {
+        const knowledge = this.#ports.knowledge;
+        if (knowledge === undefined)
+          throw new AgentToolError("Knowledge is turned off.", "unavailable");
+        const scope = optionalString(args["scope"]);
+        const result = await knowledge.search({
+          query: String(args["query"]),
+          scope: scope === "user" || scope === "project" ? scope : "both",
+          type: optionalString(args["type"]),
+          limit: optionalNumber(args["limit"]),
+        });
+        return { content: result.content, detail: result.detail };
+      }
+      case "knowledge_read": {
+        const knowledge = this.#ports.knowledge;
+        if (knowledge === undefined)
+          throw new AgentToolError("Knowledge is turned off.", "unavailable");
+        const result = await knowledge.read({
+          scope: args["scope"] === "project" ? "project" : "user",
+          path: String(args["path"]),
+          maxBytes: optionalNumber(args["maxBytes"]),
+        });
+        return { content: result.content, detail: result.detail };
+      }
       default:
         throw new AgentToolError("Unsupported read tool.", "unsupported");
     }
@@ -585,6 +637,18 @@ export class AgentToolHost implements AgentToolExecutor {
         content: String(args["content"]),
         scope: args["scope"] === "user" ? "user" : "project",
         category: String(args["category"]),
+      });
+    }
+    if (call.name === "knowledge_save") {
+      const knowledge = this.#ports.knowledge;
+      if (knowledge === undefined)
+        throw new AgentToolError("Knowledge is turned off.", "unavailable");
+      return knowledge.save({
+        scope: args["scope"] === "user" ? "user" : "project",
+        path: String(args["path"]),
+        content: String(args["content"]),
+        expectedRevision: optionalString(args["expectedRevision"]),
+        reason: optionalString(args["reason"]),
       });
     }
     throw new AgentToolError("Unsupported tool.", "unsupported");
@@ -694,7 +758,7 @@ function verb(change: StagedChange): string {
 }
 
 function changeDetail(change: StagedChange): string {
-  return `+${change.addedLines} −${change.removedLines} lines`;
+  return `+${change.addedLines} âˆ’${change.removedLines} lines`;
 }
 
 function commandSummary(result: CommandResult): string {

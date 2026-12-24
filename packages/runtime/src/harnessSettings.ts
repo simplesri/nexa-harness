@@ -16,7 +16,13 @@ import {
  * overrides them. Memory consent (`memory.enabled`) is user-zone only. The
  * precedence/validation engine is shared from NexaCommons `config/policy`.
  */
-export const HARNESS_SECTIONS = ["context", "budget", "memory", "mcp"] as const;
+export const HARNESS_SECTIONS = [
+  "context",
+  "budget",
+  "memory",
+  "mcp",
+  "knowledge",
+] as const;
 export type HarnessSection = (typeof HARNESS_SECTIONS)[number];
 
 export type HarnessPreferenceDescriptor = PreferenceDescriptor<
@@ -43,6 +49,12 @@ export const HARNESS_PREFERENCE_KEYS = [
   "memory.retentionDays",
   "memory.recallResults",
   "mcp.callTimeoutSeconds",
+  "knowledge.enabled",
+  "knowledge.userEnabled",
+  "knowledge.projectEnabled",
+  "knowledge.captureEnabled",
+  "knowledge.retrievalEnabled",
+  "knowledge.searchLimit",
 ] as const;
 export type HarnessPreferenceKey = (typeof HARNESS_PREFERENCE_KEYS)[number];
 
@@ -140,6 +152,58 @@ export const HARNESS_PREFERENCE_DESCRIPTORS: readonly HarnessPreferenceDescripto
       description: "How long one MCP tool call may run.",
       spec: num(5, 600, 120),
     },
+    {
+      key: "knowledge.enabled",
+      section: "knowledge",
+      field: "enabled",
+      label: "Use OKF knowledge",
+      description:
+        "Persistent Markdown knowledge under your .nexa folder that the agent can search, read and (with approval) save. Nothing is uploaded.",
+      spec: { kind: "boolean", default: true },
+    },
+    {
+      key: "knowledge.userEnabled",
+      section: "knowledge",
+      field: "userEnabled",
+      label: "User knowledge",
+      description:
+        "Share general knowledge and explicit preferences across your trusted workspaces.",
+      spec: { kind: "boolean", default: true },
+    },
+    {
+      key: "knowledge.projectEnabled",
+      section: "knowledge",
+      field: "projectEnabled",
+      label: "Project knowledge",
+      description:
+        "Keep technical and domain knowledge for the active project under its stable project id.",
+      spec: { kind: "boolean", default: true },
+    },
+    {
+      key: "knowledge.captureEnabled",
+      section: "knowledge",
+      field: "captureEnabled",
+      label: "Allow saving knowledge",
+      description:
+        "Let the agent create or update knowledge files. Saving still follows the tool catalog and permission preset.",
+      spec: { kind: "boolean", default: true },
+    },
+    {
+      key: "knowledge.retrievalEnabled",
+      section: "knowledge",
+      field: "retrievalEnabled",
+      label: "Allow searching knowledge",
+      description: "Let the agent search and read knowledge files.",
+      spec: { kind: "boolean", default: true },
+    },
+    {
+      key: "knowledge.searchLimit",
+      section: "knowledge",
+      field: "searchLimit",
+      label: "Knowledge results per search",
+      description: "Maximum knowledge files returned to the agent per search.",
+      spec: num(1, 50, 10),
+    },
   ];
 
 function descriptor(key: HarnessPreferenceKey): HarnessPreferenceDescriptor {
@@ -193,6 +257,14 @@ export interface EffectiveHarnessSettings {
     readonly recallResults: number;
   };
   readonly mcp: { readonly callTimeoutSeconds: number };
+  readonly knowledge: {
+    readonly enabled: boolean;
+    readonly userEnabled: boolean;
+    readonly projectEnabled: boolean;
+    readonly captureEnabled: boolean;
+    readonly retrievalEnabled: boolean;
+    readonly searchLimit: number;
+  };
 }
 
 export type HarnessPreferenceSource = PreferenceSource;
@@ -238,6 +310,14 @@ export function resolveHarnessSettings(
       recallResults: n("memory.recallResults"),
     },
     mcp: { callTimeoutSeconds: n("mcp.callTimeoutSeconds") },
+    knowledge: {
+      enabled: b("knowledge.enabled"),
+      userEnabled: b("knowledge.userEnabled"),
+      projectEnabled: b("knowledge.projectEnabled"),
+      captureEnabled: b("knowledge.captureEnabled"),
+      retrievalEnabled: b("knowledge.retrievalEnabled"),
+      searchLimit: n("knowledge.searchLimit"),
+    },
   };
 }
 

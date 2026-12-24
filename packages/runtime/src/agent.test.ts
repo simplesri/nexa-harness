@@ -249,6 +249,28 @@ describe("runAgentLoop budgets", () => {
       ]),
     );
   });
+
+  it("offers the OKF knowledge tools only when the knowledge group is enabled", () => {
+    const names = (options: Parameters<typeof agentToolDefinitions>[0]) =>
+      agentToolDefinitions(options).map(({ name }) => name);
+    expect(names({ scripts: false })).not.toContain("knowledge_save");
+    expect(names({ scripts: false })).not.toContain("knowledge_search");
+    expect(names({ scripts: false, knowledge: true })).toEqual(
+      expect.arrayContaining([
+        "knowledge_search",
+        "knowledge_read",
+        "knowledge_save",
+      ]),
+    );
+    const operations = new Map(
+      agentToolDefinitions({ scripts: false, knowledge: true }).map(
+        ({ name, operation }) => [name, operation],
+      ),
+    );
+    expect(operations.get("knowledge_search")).toBe("read");
+    expect(operations.get("knowledge_read")).toBe("read");
+    expect(operations.get("knowledge_save")).toBe("create");
+  });
 });
 
 describe("decidePermission", () => {

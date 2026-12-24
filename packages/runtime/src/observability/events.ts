@@ -65,6 +65,10 @@ const STANDALONE_EVENTS = {
   "webview.message.rejected": "system",
   "observability.sink.degraded": "system",
   "observability.sink.recovered": "system",
+  "knowledge.search": "resource",
+  "knowledge.read": "resource",
+  "knowledge.save": "resource",
+  "knowledge.error": "system",
 } as const satisfies Record<string, EventCategory>;
 
 /** Only these payload keys can leave a producer; values must be scalar. */
@@ -105,6 +109,11 @@ export const EVENT_PAYLOAD_KEYS = [
   "resource",
   "trigger",
   "scope",
+  "fileId",
+  "outcome",
+  "matches",
+  "bytes",
+  "estimatedTokens",
 ] as const;
 export type EventPayloadKey = (typeof EVENT_PAYLOAD_KEYS)[number];
 
@@ -185,6 +194,12 @@ export const LOG_FIELD_KEYS = [
   "toolName",
   "operation",
   "decision",
+  "scope",
+  "outcome",
+  "fileId",
+  "bytes",
+  "estimatedTokens",
+  "matches",
 ] as const;
 export type LogFieldKey = (typeof LOG_FIELD_KEYS)[number];
 const LOG_ID_FIELDS = new Set<string>([

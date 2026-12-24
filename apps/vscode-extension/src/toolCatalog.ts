@@ -60,6 +60,7 @@ export function builtinCatalogTools(): readonly CatalogTool[] {
     skills: true,
     mcp: true,
     memory: true,
+    knowledge: true,
   }).map((tool) => ({
     name: tool.name,
     description: firstSentence(tool.description),

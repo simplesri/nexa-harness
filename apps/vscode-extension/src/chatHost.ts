@@ -94,6 +94,7 @@ import type { MemoryToolPort } from "./agentExecutor.js";
 import { McpManager } from "./mcpManager.js";
 import { composeSystemPrompt } from "./systemPrompt.js";
 import { MemoryService } from "./memoryService.js";
+import { KnowledgeToolService } from "./knowledgeService.js";
 import type { BootstrapTarget } from "./memoryBootstrap.js";
 import { Supervisor, supervisorDatabasePath } from "./supervisorAudit.js";
 import { PROMPT_VERSIONS_FILENAME, PromptVersions } from "./promptVersions.js";
@@ -243,6 +244,8 @@ export class ChatHost implements WebviewViewProvider {
   #memory: MemoryService;
   #supervisor: Supervisor | undefined;
   readonly #memoryLogger: Logger;
+  readonly #knowledge: KnowledgeToolService;
+  readonly #knowledgeLogger: Logger;
   readonly #supervisorLogger: Logger;
   readonly #promptVersions: PromptVersions;
   readonly #toolCatalog: ToolCatalogStore;
@@ -317,6 +320,25 @@ export class ChatHost implements WebviewViewProvider {
         void this.#broadcast({ type: "mcp.status", servers: [...servers] }),
     });
     this.#memoryLogger = logger.child("storage.memory");
+    this.#knowledgeLogger = logger.child("storage.knowledge");
+    const knowledgeDefaults = {
+      enabled: false,
+      userEnabled: false,
+      projectEnabled: false,
+      captureEnabled: false,
+      retrievalEnabled: false,
+      searchLimit: 10,
+    };
+    this.#knowledge = new KnowledgeToolService({
+      projectRoot: () => this.#projectScope.root,
+      mode: () => this.#mode,
+      settings: () =>
+        this.#configReady
+          ? this.#configuration.snapshot.settings.knowledge
+          : knowledgeDefaults,
+      logger: this.#knowledgeLogger,
+      instrumentation: this.#instrumentation,
+    });
     this.#supervisorLogger = logger.child("harness.supervisor");
     this.#memory = this.#createMemory(projectScope);
     this.#promptVersions = new PromptVersions(
@@ -457,7 +479,7 @@ export class ChatHost implements WebviewViewProvider {
   async #initializeConfiguration(force: boolean): Promise<void> {
     // Set only when the publisher was reachable; the hosted scripts follow the accepted config version.
     let reachableConfigVersion: string | undefined;
-    this.#setStatus("syncing", "Syncing publisher configuration…");
+    this.#setStatus("syncing", "Syncing publisher configurationâ€¦");
     try {
       const result = await this.#configuration.initialize({ force });
       this.#configReady = true;
@@ -1400,7 +1422,7 @@ export class ChatHost implements WebviewViewProvider {
       await this.#broadcast({
         type: "config.status",
         status: "ready",
-        message: `This chat reached its ${BUDGET_RESOURCE_LABELS[sessionBudget]}. Start a new chat or raise "Tokens per chat" in Settings › Budgets.`,
+        message: `This chat reached its ${BUDGET_RESOURCE_LABELS[sessionBudget]}. Start a new chat or raise "Tokens per chat" in Settings â€º Budgets.`,
       });
       return;
     }
@@ -1708,6 +1730,9 @@ export class ChatHost implements WebviewViewProvider {
         const memory = settings.memory.enabled
           ? this.#liveMemoryPort()
           : undefined;
+        const knowledge = settings.knowledge.enabled
+          ? this.#knowledge
+          : undefined;
         const disabledTools = await this.#toolCatalog
           .disabledBuiltins()
           .catch(() => new Set<string>());
@@ -1718,6 +1743,7 @@ export class ChatHost implements WebviewViewProvider {
             skills: pinnedSkills.length > 0,
             mcp: mcp !== undefined,
             memory: memory !== undefined,
+            knowledge: knowledge !== undefined,
           }).filter(({ name }) => !disabledTools.has(name)),
         );
         if (root === undefined || conversation === undefined)
@@ -1785,6 +1811,7 @@ export class ChatHost implements WebviewViewProvider {
           ...(scripts === undefined ? {} : { scripts }),
           ...(mcp === undefined ? {} : { mcp }),
           ...(memory === undefined ? {} : { memory }),
+          ...(knowledge === undefined ? {} : { knowledge }),
           ...(pinnedSkills.length === 0
             ? {}
             : {
@@ -1854,7 +1881,7 @@ export class ChatHost implements WebviewViewProvider {
           result.budgetResource !== undefined
         ) {
           this.#emitBudgetExhausted(result.budgetResource);
-          const note = `\n\n_Stopped: the ${BUDGET_RESOURCE_LABELS[result.budgetResource]} was reached. Adjust it in Settings › Budgets, then send another message to continue._`;
+          const note = `\n\n_Stopped: the ${BUDGET_RESOURCE_LABELS[result.budgetResource]} was reached. Adjust it in Settings â€º Budgets, then send another message to continue._`;
           activeTurn.text += note;
           pendingText += note;
         }
@@ -2294,10 +2321,10 @@ export class ChatHost implements WebviewViewProvider {
     if (session === undefined) throw new Error(MISSING_SESSION);
     const title =
       session.title.length > 60
-        ? `${session.title.slice(0, 57)}…`
+        ? `${session.title.slice(0, 57)}â€¦`
         : session.title;
     const choice = await window.showWarningMessage(
-      `Delete the conversation “${title}”?`,
+      `Delete the conversation â€œ${title}â€?`,
       {
         modal: true,
         detail:
@@ -3210,7 +3237,7 @@ export class ChatHost implements WebviewViewProvider {
           source: server.source,
           enabled: server.enabled,
           overridden: server.overridden,
-          detail: `${server.transport} · ${mcpLaunchSummary(server)}`.slice(
+          detail: `${server.transport} Â· ${mcpLaunchSummary(server)}`.slice(
             0,
             256,
           ),

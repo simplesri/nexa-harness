@@ -253,19 +253,19 @@
       },
       {
         "command": "nexa.memory.forget",
-        "title": "Nexa: Memory: Forget…"
+        "title": "Nexa: Memory: Forgetâ€¦"
       },
       {
         "command": "nexa.memory.clear",
-        "title": "Nexa: Memory: Clear Scope…"
+        "title": "Nexa: Memory: Clear Scopeâ€¦"
       },
       {
         "command": "nexa.memory.export",
-        "title": "Nexa: Memory: Export…"
+        "title": "Nexa: Memory: Exportâ€¦"
       },
       {
         "command": "nexa.memory.import",
-        "title": "Nexa: Memory: Import…"
+        "title": "Nexa: Memory: Importâ€¦"
       },
       {
         "command": "nexa.memory.bootstrap.update",
@@ -441,7 +441,7 @@
   },
   "dependencies": {
     "@nexa-harness/runtime": "workspace:*",
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#f01003e8a09c1928fe77d645fe5bd86c7c0a141e",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c",
     "pino": "10.4.0"
   },
   "devDependencies": {

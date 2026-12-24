@@ -9,6 +9,7 @@ import {
   applyHarnessPreference,
   describeHarnessPreferences,
   harnessPublisherFields,
+  harnessUserFields,
   resolveHarnessSettings,
 } from "./harnessSettings.js";
 
@@ -46,6 +47,29 @@ describe("harness preferences", () => {
         { memory: { available: false } },
         { memory: { enabled: true } },
       ).memory.enabled,
+    ).toBe(false);
+  });
+
+  it("enables OKF knowledge by default and layers user overrides", () => {
+    expect(resolveHarnessSettings({}, {}).knowledge).toEqual({
+      enabled: true,
+      userEnabled: true,
+      projectEnabled: true,
+      captureEnabled: true,
+      retrievalEnabled: true,
+      searchLimit: 10,
+    });
+    expect(
+      resolveHarnessSettings(
+        { knowledge: { searchLimit: 20 } },
+        { knowledge: { enabled: false, captureEnabled: false } },
+      ).knowledge,
+    ).toMatchObject({ enabled: false, captureEnabled: false, searchLimit: 20 });
+    expect(
+      harnessPublisherFields.knowledge.safeParse({ userEnabled: true }).success,
+    ).toBe(true);
+    expect(
+      harnessUserFields.knowledge.safeParse({ searchLimit: 0 }).success,
     ).toBe(false);
   });
 

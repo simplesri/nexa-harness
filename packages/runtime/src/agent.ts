@@ -119,6 +119,61 @@ export const AGENT_TOOL_SCHEMAS = {
     ]),
     confirm,
   }),
+  knowledge_search: z.object({
+    query: z
+      .string()
+      .min(1)
+      .max(256)
+      .describe("Keywords describing the knowledge to find."),
+    scope: z
+      .enum(["user", "project", "both"])
+      .optional()
+      .describe("Where to look: the active project, user knowledge, or both."),
+    type: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe(
+        "Optional OKF concept type filter, such as 'Domain Knowledge'.",
+      ),
+    limit: z.number().int().min(1).max(50).optional(),
+  }),
+  knowledge_read: z.object({
+    scope: z.enum(["user", "project"]).describe("Knowledge scope of the file."),
+    path: z
+      .string()
+      .min(1)
+      .max(1_024)
+      .describe("Relative Markdown path returned by knowledge_search."),
+    maxBytes: z.number().int().min(1).max(262_144).optional(),
+  }),
+  knowledge_save: z.object({
+    scope: z.enum(["user", "project"]).describe("Knowledge scope to write to."),
+    path: z
+      .string()
+      .min(1)
+      .max(1_024)
+      .describe("Relative Markdown filename, for example 'file-upload.md'."),
+    content: z
+      .string()
+      .min(1)
+      .max(200_000)
+      .describe(
+        "Complete Markdown file with OKF frontmatter including a non-empty type.",
+      ),
+    expectedRevision: z
+      .string()
+      .max(128)
+      .optional()
+      .describe("Revision returned by knowledge_read; required when updating."),
+    reason: z
+      .string()
+      .max(200)
+      .optional()
+      .describe("Short note on why this knowledge is being saved."),
+    confirm,
+  }),
   run_script: z.object({
     scriptId: z
       .string()
@@ -217,6 +272,21 @@ const DESCRIPTIONS: Readonly<
     description:
       "Save a durable fact the user would want remembered in later chats. Never store secrets. May require user approval depending on the permission preset.",
   },
+  knowledge_search: {
+    operation: "read",
+    description:
+      "Search persistent Markdown knowledge for the user and active project. Returns matching files with scope, path, title, description, matched fields and a bounded snippet. Use it before reading or saving.",
+  },
+  knowledge_read: {
+    operation: "read",
+    description:
+      "Read one knowledge file by scope and relative path. Returns the Markdown content with its revision; pass that revision as expectedRevision to update it.",
+  },
+  knowledge_save: {
+    operation: "create",
+    description:
+      "Create or update persistent Markdown knowledge with OKF frontmatter. Creating needs a non-empty type; updating requires the current revision from knowledge_read. May require user approval depending on the permission preset.",
+  },
   run_script: {
     operation: "script",
     description:
@@ -253,13 +323,21 @@ export const MEMORY_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
   "memory_remember",
 ]);
 
+/** Tools offered only when OKF knowledge is enabled. */
+export const KNOWLEDGE_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
+  "knowledge_search",
+  "knowledge_read",
+  "knowledge_save",
+]);
+
 function optionalGroup(
   name: AgentToolName,
-): "skills" | "scripts" | "mcp" | "memory" | undefined {
+): "skills" | "scripts" | "mcp" | "memory" | "knowledge" | undefined {
   if (name === "skill") return "skills";
   if (SCRIPT_TOOL_NAMES.has(name)) return "scripts";
   if (MCP_TOOL_NAMES.has(name)) return "mcp";
   if (MEMORY_TOOL_NAMES.has(name)) return "memory";
+  if (KNOWLEDGE_TOOL_NAMES.has(name)) return "knowledge";
   return undefined;
 }
 
@@ -274,6 +352,7 @@ export function agentToolDefinitions(options: {
   readonly skills?: boolean;
   readonly mcp?: boolean;
   readonly memory?: boolean;
+  readonly knowledge?: boolean;
 }): readonly AgentToolDefinition[] {
   return ALL_TOOL_NAMES.filter((name) => {
     const group = optionalGroup(name);

@@ -120,7 +120,7 @@ test.beforeEach(async ({ page }) => {
       },
     ],
   });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Config", exact: true }).click();
 });
 
 test("harness preferences show their source and send user overrides", async ({

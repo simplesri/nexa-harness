@@ -6,7 +6,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 
 ### `src/index.ts`
 
-- Re-exports `agent.ts`, `chat.ts`, `contextEditing.ts`, `configuration.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
+- Re-exports `agent.ts`, `chat.ts`, `contextEditing.ts`, `configuration.ts`, `configFolders.ts`, `evaluation.ts`, `profiles.ts`, `protocol.ts` and `telemetry.ts` (`protocol.ts` re-exports `settings.ts` and `permissions.ts`).
 
 ### `src/protocol.ts`
 
@@ -18,6 +18,7 @@ This map points assistants to source symbols without implying that roadmap-only 
 - Review: `REVIEW_DECISIONS`, `REVIEW_FILE_KINDS`, `REVIEW_HUNK_DECISIONS`, `MAX_REVIEW_FILES`/`HUNKS`/`HUNK_LINES`/`LINE_CHARS`; `reviewDiffLineSchema`, `reviewHunkSchema`, `reviewFileSchema`, `reviewOutcomeSchema`, `reviewStateSchema` (host event `review.state`, optional `cursor`, `outcome`, `reveal`) with types; webview messages `review.decide`, `review.decideAll`, `review.restore`, `review.open`, `review.navigate`, `review.view.select`.
 - `sessionUsageSchema` / `SessionUsage` — host event `session.usage`: provider-reported conversation spend (input/output), reported/unreported turn counts, and optional last-completed-request `context` occupancy. Sent after each snapshot and after every turn ends.
 - `config.state` provider `recommendedModels` entries carry an optional `contextWindowTokens`.
+- Config files (config-synch): `CONFIG_FILE_GROUPS` / `ConfigFileGroup` (`settings`, `models`, `prompts`, `skills`, `mcpServers`, `voice`), `VoiceProviderView`, `ConfigIssue`; webview messages `config.sync`, `config.theme.set`, `config.file.edit` / `config.file.reset` (group + optional kebab-case id), `config.folder.open`; `config.state` gains `resources.prompts`, `voice`, `appearance.theme` and `configInfo` (`version`, `issues`); resource views carry `source` and `overridden`. Re-exports commons `themeSchema` / `Theme`.
 - `RESOURCE_SETTING_GROUPS` / `ResourceSettingGroup`, `ResourceSettingView`, internal `resourceSettingIdSchema` and `resourceSettingViewSchema`; `config.resource.set` writes one user preference and `config.state.resources` projects the effective catalog without endpoints.
 - Agent (Phase 5): `TOOL_ACTIVITY_STATUSES`, `ToolActivityStatus`, `MAX_TOOL_TARGET_CHARS`, `MAX_TOOL_ACTIVITIES`, `toolActivitySchema` / `ToolActivity`; `conversationMessageSchema.changes` (count-only `files`, `linesAdded`, `linesRemoved`, `commands`); webview messages `agent.permission.select`, `approval.respond` (`approve` | `approve-session` | `reject`), `approval.diff`, `agent.grants.revoke`; host events `agent.permission.state` (`preset`, offered `presets`, `grants`, `available`), `chat.tool` (no sequence; upsert by `callId`), and optional `run.tools` in `state.snapshot`.
 - Phases 6–8: re-exports `HARNESS_PREFERENCE_DESCRIPTORS`, `HARNESS_SECTIONS` and their types (browser-safe); `MCP_SERVER_STATES`, internal `mcpServerStatusSchema` / `McpServerStatus` (origin only); `MEMORY_SCOPES`, `MEMORY_CATEGORIES`, `MAX_MEMORY_VIEW_RECORDS`, `MAX_MEMORY_CONTENT_CHARS`, internal `memoryIdSchema`, `memoryRecordViewSchema` / `MemoryRecordView`, `preferenceViewSchema`; `COMPACTION_STATUSES`. Webview messages `config.preference.set` (`null` resets), `context.compact`, `mcp.consent`, `mcp.reconnect`, `memory.refresh`, `memory.update`, `memory.delete`, `memory.clear`; host events `mcp.status`, `memory.state`, `context.compaction`; `config.state.preferences`/`memoryAvailable`; `session.usage.estimatedHistoryTokens`/`compaction`.
@@ -95,8 +96,15 @@ This map points assistants to source symbols without implying that roadmap-only 
 - `resolveEffectiveSettings` — validates and resolves publisher defaults plus user overrides.
 - `EffectiveMcpServer` and `EffectiveSkill`; internal `resourceFields`, `resourceList`, `mcpServerSchema`, `skillSchema`, `resourceOverridesSchema`, `resourceConfigFields` and `mergeResourceSettings` (= commons `mergeZoneItems`) combine bounded catalogs by ID, with user preference and provenance.
 - `resolveRecommendedModels` — merges publisher and user model suggestions per provider with commons `mergeCatalogZones` (user wins; `hidden` removes).
+- `ConfigFolders` (publisher/user MCP catalogs, skill folders and prompt entries passed to `resolveEffectiveSettings`); internal `appearanceSchema` (`appearance.theme`, commons `themeSchema`) on both zones; `EffectiveSettings.appearance` (user ?? publisher ?? commons `DEFAULT_THEME`) and `.prompts`.
 - Internal `safeEndpoint` = commons `safeEndpointSchema()` (HTTPS, or HTTP on loopback). Shared helpers come from browser-safe `@nexa-commons/sdk/config/policy`.
 - `providerDefaultBaseUrl` — publisher `defaultBaseUrl` or the adapter's built-in endpoint.
+
+### `src/configFolders.ts`
+
+- Folder catalogs in Flex Chat's layout and their zone merges (user wins by id; `source` and `overridden` flags). Types `ZoneSource`, `McpTransport`, `McpCatalog`, `McpCatalogServer`, `LegacyMcpServer`, `EffectiveMcpServer`, `SkillCatalogEntry`, `LegacySkill`, `EffectiveSkill`, `PromptCondition`, `PromptCatalogEntry`, `EffectivePrompt`.
+- `MCP_TRANSPORTS` (`stdio`, `http`, `sse`), `mcpCatalogServerSchema` / `mcpCatalogSchema` (stdio `command`/`args` reject shell metacharacters via internal `UNSAFE_LAUNCH_CHARS`/`launchTextSchema`; http/sse `url` via the safe-endpoint rule), `mcpFingerprint` (consent identity: stdio command line, URL, or a legacy endpoint), `mcpLaunchSummary`, `resolveMcpServers`.
+- `resolveSkills` (inline and folder skills), `PROMPT_CONDITIONS` (`always`, `agent`, `browser-tools`), `resolvePrompts` (the persona is always enabled), `catalogTitle`. Internals `catalogIdSchema`, `fromCatalog`, `fromLegacy`, `fromSkillFolder`, `byId`, `withOverridden`.
 
 ### `src/telemetry.ts`
 
@@ -131,6 +139,7 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 - `localScripts.test.ts` — metadata rejection, permission/availability filtering, ranking, UTF-8 discovery response limits and argument validation.
 - `scriptRelease.test.ts` — sign/verify round trip, tampering, untrusted/revoked keys, rollback and backup-only revocation.
 - `configuration.test.ts` also covers agent preset narrowing and attachment limit defaults.
+- `configFolders.test.ts` — stdio shell-metacharacter rejection, user-over-publisher replacement with override flags, and the always-on persona.
 
 ## `apps/vscode-extension` — authoritative VS Code host
 
@@ -159,6 +168,7 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 - `ChatHost.#startObserver`, `#stopObserver` — per-view observer snapshot, batched events, gap reset and health.
 - `ChatHost.#logClientDiagnostic` — host-assigned severity and per-view rate limit for webview diagnostics.
 - Types `InitialScreen` (`chat`, `history`, `settings`, `diagnostics`), `MessageOf`, `ViewState` (`viewKind`).
+- Config files: `#syncConfiguration` (`config.sync`, forced publisher check), `#watchUserZone` (debounced watcher on `~/.nexa/configs/user` that reloads and republishes the snapshot), handlers for `config.theme.set`, `config.file.edit` (opens the file `ensureUserFile` returns), `config.file.reset` and `config.folder.open` (`user` or `publisher`); `#initializeConfiguration(force)`.
 - `ChatHost.#refreshModels`, `#publishConfigState`, `#setStatus`, `#sendStatus`, `#sendSnapshot`, `#sessionUsageEvent`, `#publishSnapshot`, `#broadcast`, `#post`. `#sessionUsageEvent` builds `session.usage` and is sent after each snapshot and in `#executeTurn`'s `finally`. Cancelled and failed run events also persist reported tokens.
 - Agent (Phase 5): constants `PERMISSION_PRESET_KEY` (legacy globalState key, migrated once), `PROPOSED_SCHEME` (`nexa-proposed:` content provider for diffs), `MAX_DIAGNOSTIC_LINES`; fields `#permissionOverride` (session-only preset), `#sessionGrants`, `#approvals`, `#toolLogger`; getter `#permissionPreset` (override, else configured default); `#migrateLegacyPermissionPreset`, `#resetChatScopedState` (override, attachments, dismissal and grants on new/opened chat or project change). `#executeTurn`'s agent branch builds an `AgentToolHost` and runs `runAgentLoop`, broadcasting `chat.tool` and summing usage across steps. Helpers `#agentUnavailableReason`, `#permissionStateEvent`, `#selectPermissionPreset`, `#resetGrants`, `#showProposedDiff`, `#formatDiagnostics`; module functions `addTokens`, `severityName`. Handlers for `agent.permission.select`, `approval.respond`, `approval.diff`, `agent.grants.revoke`; approvals expire in the turn's `finally`.
 - `ChatHost.#nextSequence`, `#getOrCreateSession`, `#appendRunEventIfPossible`, `#html`.
@@ -168,9 +178,16 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 
 ### `src/configurationService.ts`
 
-- `ConfigurationService` constructor, getter `snapshot`, methods `initialize`, `retry`, `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveReviewView`, `saveSettings`, `saveResourcePreference`, `savePreference` (one harness preference via `applyHarnessPreference`; `null` resets), `readSkill` (contained read via commons `readContainedFile`, plus live revocation), `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`, private `#updateSettings` (serialized validation and persistence).
+- Constants `APP_NAMESPACE`, `PUBLISHER_BASE_URL`, `PUBLISHER_ROOT` (`~/.nexa/configs/nexa-harness`), `USER_ROOT` (`~/.nexa/configs/user`); internal `LEGACY_ROOT` (`configs/apps/nexa-harness`), `MCP_FILENAME`, `VOICE_FILENAME`.
+- `ConfigurationService` constructor, getter `snapshot`, methods `initialize({ force? })` (migrates, syncs with `preservedZone: "user"`, loads), `retry`, `saveTheme`, `ensureUserFile(group, id?)` (Customize: copies only that publisher entry into the user zone, or creates an empty file; returns the path), `resetUserFile(group, id?)` (removes the user entry/file and its override), `saveSelection`, `savePermissionPreset` (user `agent.defaultPermissionPreset`), `saveReviewView`, `saveSettings`, `saveResourcePreference`, `savePreference` (one harness preference via `applyHarnessPreference`; `null` resets), `readSkill` (contained read via commons `readContainedFile`, plus live revocation), `setApiKey`, `getApiKey`, `hasApiKey`, `discoverModels`, `refreshUserSettings`, private `#updateSettings` (serialized validation and persistence).
 - Type `ConfigSnapshot` (incl. `recommendedModels`).
-- Private methods: `#requireSnapshot`, `#loadSnapshot`, `#readModelCatalog`, `#saveSettings`.
+- Private methods: `#requireSnapshot`, `#loadSnapshot` (both zones via `configFolderLoader`, collects `issues`), `#readModelCatalog`, `#saveSettings`, `#ensureJson`, `#migrateLegacyLayout` (fill-only copy of the pre-0.4.0 tree; links skipped).
+- Type `ConfigSnapshot` also carries `prompts` (`LoadedPrompts`), `folders`, `voice` and `issues`. Module helpers `exists`, `isLink`, `requireId`.
+
+### `src/configFolderLoader.ts` and `src/systemPrompt.ts`
+
+- `configFolderLoader.ts`: `Zone`, `MAX_PROMPT_BYTES`, `MAX_SKILL_BYTES`, `MAX_CATALOG_BYTES`, `PROMPT_VARIABLES` / `PromptVariableName`, `ZonePrompts`, `LoadedPrompts`, `ConfigIssues` (collects skipped files), `isMissing`, `readZonePrompts` (commons `resources` `parsePromptSource` plus a trial render), `mergeZonePrompts`, `readZoneSkills`, `readZoneMcp`, `readZoneVoice`, `mergeVoiceProviders`; internals `listEntries`, `legacyPersona` (old `prompts/assistant.md`), `trialRender`, `readJson`, `MAX_FOLDER_ENTRIES`, `CATALOG_ID`.
+- `systemPrompt.ts`: `PromptContext`, `composeSystemPrompt` (mode, browser-tool availability and toggles; persona always included). Tests: `systemPrompt.test.ts`; `configurationService.test.ts` covers migration, overrides, issues, ensure/reset.
 - Helpers: `publisherFolderRoot`, `getWithTimeout`, `readBoundedJson`, `readBoundedText`, `readBoundedResponseText`, `readUserSettings`, `readSystemPrompt`, `atomicWrite`, `isMissingFile`, `parseModelList`, `safeErrorMessage`.
 
 ### `src/sessionStore.ts`
@@ -206,7 +223,7 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 
 ### MCP and memory host modules (Phases 6 and 8)
 
-- `src/mcpManager.ts`: `MCP_CONSENT_KEY`, `McpClientHandle`, `McpClientFactory`, `ConsentStore`. `McpManager` — constructor, `reconcile` (connects only enabled, consented servers; consent keyed to the endpoint), `setConsent`, `reconnect`, `statuses`, `port`, `dispose`; private `#consents`, `#consented`, `#connect`, `#close`, `#publish`, `#namespaces`, `#search` (NexaCommons `buildMcpNamespaces`/`searchMcpNamespaces`), `#call` (validates, times out, bounds results). `validateArguments` (= commons `validateToolArguments`); internals `defaultFactory`, `Connection`, `safeOrigin`, `bounded`, `raceAbort`.
+- `src/mcpManager.ts`: `MCP_CONSENT_KEY`, `McpClientHandle`, `McpClientFactory`, `ConsentStore`. `McpManager` — constructor, `reconcile` (connects only enabled, consented servers; consent keyed to `mcpFingerprint`, so a changed command line or URL asks again), `hasBrowserTools`, `setConsent`, `reconnect`, `statuses`, `port`, `dispose`; private `#consents`, `#consented`, `#connect`, `#close`, `#publish`, `#namespaces`, `#search` (NexaCommons `buildMcpNamespaces`/`searchMcpNamespaces`), `#call` (validates, times out, bounds results). `validateArguments` (= commons `validateToolArguments`); internals `defaultFactory`, `Connection`, `safeOrigin`, `bounded`, `raceAbort`.
 - `src/memoryService.ts`: `looksLikeSecret` (re-exported from commons), `MemoryServiceOptions`. `MemoryService` — constructor (NexaCommons `FileMemoryProvider` per scope), `hasProjectScope`, `setRetentionDays`, `purgeExpired` (commons `purgeExpiredMemory` per scope), `list`, `remember` (rejects secrets), `update`, `delete`, `clear`, `recall` (re-ranks across scopes with NexaCommons `rankRecords`), `port`, `dispose`; private `#init`, `#scopeId`, `#provider`, `#find`. Internals `PROJECT_SCOPE_ID`, `view`.
 - Tests: `src/harnessServices.test.ts`.
 
@@ -233,7 +250,7 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 ### `src/App.tsx`
 
 - `Screen`, `SCREENS`, `SETTING_SECTIONS`.
-- `App` — chat, history, settings and diagnostics screens, synchronized draft and Ask/Plan mode, event sequencing, notices and accessible controls.
+- `App` — chat, history, config (the `settings` screen, labelled **Config**) and diagnostics screens, synchronized draft and Ask/Plan mode, event sequencing, notices and accessible controls. Applies the effective theme with commons `themeCustomProperties` and adds `theme-named` to `<main>` for a named palette (styles.css forces a dark colour scheme under a light VS Code theme).
 - `App.updateDraft`, `App.submit`, `App.saveSettings`, `App.inspectConfiguration`, `App.loadEarlier` — draft/turn/settings/inspection/paging handlers.
 - `App.startNewChat` — returns to the Chat screen, clears error/notice/transient reasoning and posts `session.new`.
 - `Message` — renders a persisted message: role header with a reply copy icon (assistant only), transient `ReasoningBlock`, `ReplyContent` (assistant) or `MessageContent` (user), code-block file actions and the grey `turnSummary` line.
@@ -251,7 +268,7 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 
 ### `src/HarnessSettings.tsx` and `src/executionTree.ts`
 
-- `HarnessSettings({ config, mcp, memory, query })`, `HarnessSettingsProps`, `visibleHarnessSections(query, config)`; internals `SectionId`, `SECTIONS`, `SOURCE_LABELS`, `MCP_STATE_LABELS`, `SCOPE_TITLES`, `descriptorsFor`, `sectionMatches`, `SourceBadge`, `ResetButton`, `PreferenceField` (checkbox, or number committed on blur/Enter with range error), `ResourceToggles`, `McpServers`, `MemoryRecords` (two-step clear), `MemoryRow` (edit, pin, delete).
+- `HarnessSettings({ config, mcp, memory, query })`, `HarnessSettingsProps`, `HARNESS_SECTIONS` / `SectionId` (Prompts, Skills, MCP servers, Voice, Context, Budgets, Memory, Appearance; drives the Config jump bar), `visibleHarnessSections(query, config)`, `EntrySource`; internals `PREFERENCE_SECTIONS`, `sectionResources`, `EntryActions` (Customize/Edit/Reset posting `config.file.edit`/`config.file.reset`), `FileButton`, `FolderHint`, `ThemePicker` (`config.theme.set`), `VoiceProviders` (read-only), `SOURCE_LABELS`, `MCP_STATE_LABELS`, `SCOPE_TITLES`, `descriptorsFor`, `SourceBadge`, `ResetButton`, `PreferenceField` (checkbox, or number committed on blur/Enter with range error), `ResourceToggles`, `McpServers`, `MemoryRecords` (two-step clear), `MemoryRow` (edit, pin, delete).
 - `buildExecutionTree(operations)`, `ExecutionNode`, `ExecutionRun`; internals `MAX_DEPTH`, `reachesSelf`, `byStart`. Tests: `src/executionTree.test.ts`.
 - `deepSeekBilling(now, timeZone?)` returns `DeepSeekBilling`: `peak`, `label`, `title`, `nextChangeAt`. Related exports and internals:
   - Export `isDeepSeekPeak`.
@@ -261,6 +278,10 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 - Tests: `src/deepseekBilling.test.ts` (Vitest includes only `src/**/*.test.ts`; Playwright owns `e2e/`).
 - `PaperclipIcon` — attach-file icon; `NEXA_BUILD_NUMBER`/`BUILD_TIME_LABEL` — build info in the bottom status bar (from `__NEXA_BUILD_NUMBER__`/`__NEXA_BUILD_TIME__`, declared in `src/build-info.d.ts` and defined in `vite.config.ts`).
 - `Message` — renders persisted messages; assistant messages expose fenced-block file creation actions.
+
+### `src/ConfigOverview.tsx`
+
+- `ConfigOverview` — Config tab header: publisher version, valid/skipped-files pill with the issue list, **Sync now** (`config.sync`) and open-folder actions (`config.folder.open`). `useHighContrast` (watches the body's VS Code high-contrast classes; named themes yield to it); internals `HIGH_CONTRAST_CLASSES`, `isHighContrast`.
 
 ### `src/ChangesPanel.tsx`
 

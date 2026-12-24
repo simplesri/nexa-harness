@@ -5,6 +5,7 @@ export * from "./harnessSettings.js";
 export * from "./chat.js";
 export * from "./contextEditing.js";
 export * from "./configuration.js";
+export * from "./configFolders.js";
 export * from "./evaluation.js";
 export * from "./localScripts.js";
 export * from "./protocol.js";

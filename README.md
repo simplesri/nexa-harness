@@ -6,21 +6,37 @@ Nexa Harness is a Windows-first VS Code coding-assistant extension with an appli
 
 The Phase 0–2 foundation includes publisher/user configuration resolution, a host-owned SQLite chat session, LangChain streaming adapters, provider/model settings, SecretStorage credentials, shared sidebar/editor state, a metadata allowlist seam, and a deterministic lifecycle evaluator. Phase 3 adds a History screen for project-scoped conversations and prompts, earlier-message paging, file-reference navigation, settings search and a read-only effective-configuration view. Phase 4 adds synchronized Ask/Plan prompt profiles, host-owned project-file attachments, and confirmed create-only file generation from assistant responses or fenced sample-code blocks. Phase 5 adds **Agent** mode: model-invoked workspace tools with permission presets, exact-action approvals, native diffs, a reviewable **Changes** tab with per-change keep/undo and verified rollback, Problems diagnostics and approved terminal commands. Phase 6 adds MCP connections with per-endpoint consent, skill guidance, context estimates and compaction; Phase 7 adds per-turn and per-chat budgets and an **Execution** tree in Diagnostics; Phase 8 adds optional local project/user memory. Cloud observability, cloud memory providers, knowledge retrieval, React Flow graphs, Supervisor/Advisor surfaces and voice are not implemented here.
 
-Publisher configuration is a hard first-install prerequisite. The `nexa-harness` namespace is authored in `publisher-config-mgmt\apps\nexa-harness` (`templates\app-config\app-config.json` and `templates\prompts\assistant.md`). Publish a change by bumping its `version.txt` and running `publish.bat`; it is served from `https://flex-coding-agent-config.sriyell.workers.dev/config/nexa-harness/`. Existing valid cached configuration can be used offline.
+Publisher configuration is a hard first-install prerequisite. The `nexa-harness` namespace is authored in `publisher-config-mgmt\apps\nexa-harness\templates` with the same folders as Flex Chat (`app-config`, `models`, `prompts`, `skills`, `mcp`, `voice`; see its `app-config\README.md`). Publish a change by bumping its `version.txt` and running `publish.bat`; it is served from `https://flex-coding-agent-config.sriyell.workers.dev/config/nexa-harness/` and synced to `%USERPROFILE%\.nexa\configs\nexa-harness`. Existing valid cached configuration can be used offline.
 
-### MCP and skill preferences
+### Configuration files and the Config tab
 
-The publisher can define `mcpServers` (`id`, `name`, `endpoint`, optional `enabled`) and `skills` (`id`, `name`, optional `enabled`) in `app-config.json`. The same lists are accepted in `user\settings.json`: a matching user ID replaces the publisher definition; other IDs are combined. Settings toggles write only `resourceOverrides` to the user file. Entries default to off. Endpoints must be HTTPS or HTTP on loopback; credentials and launch commands are not supported in these entries.
+Your own files live in `%USERPROFILE%\.nexa\configs\user`, in the same folders as the publisher tree, plus `settings.json` for preferences. A sync never touches them. The harness merges both zones in memory and uses the result everywhere:
 
-For skills, put guidance in `skills\<id>\SKILL.md` in the same zone as its definition (under the app directory for publisher skills, or under `user` for personal skills). In Agent mode the model can list enabled skills and request just the guidance it needs. Disabling a skill stops later reads, including in an active turn. Skill guidance does not run scripts or grant permissions.
+| Group   | Publisher file                       | Your override (same id wins)         |
+| ------- | ------------------------------------ | ------------------------------------ |
+| Model   | `app-config\app-config.json`         | `settings.json` (provider, model, …) |
+| Models  | `models\recommended-models.json`     | `models\recommended-models.json`     |
+| Prompts | `prompts\NN-<id>.md`                 | `prompts\NN-<id>.md`                 |
+| Skills  | `skills\<id>\SKILL.md`               | `skills\<id>\SKILL.md`               |
+| MCP     | `mcp\mcp.json` (`servers[]`)         | `mcp\mcp.json`                       |
+| Voice   | `voice\providers.json`               | `voice\providers.json`               |
+| Theme   | `app-config.json` `appearance.theme` | `settings.json` `appearance.theme`   |
+
+The **Config** tab shows the publisher version, whether every file is valid, and each prompt, skill, MCP server and voice provider with its source (**Publisher**, **Yours**, or **Yours · replaces publisher**). **Customize** copies just that publisher entry into your folder and opens it; **Edit** opens your copy; **Reset** removes your copy so the publisher entry applies again. An invalid user file is skipped and listed at the top of the tab; the rest of the configuration still applies. Toggles write only `resourceOverrides` in `settings.json`; the persona prompt is always included. Changes apply on the next turn. Version 0.4.0 moves the earlier `%USERPROFILE%\.nexa\configs\apps\nexa-harness` layout here on first start without overwriting anything.
+
+**Appearance** offers the shared NexaCommons themes: **System** (follows VS Code), **Midnight**, **Forest** and **Ember**. High contrast always uses the VS Code colours.
+
+### Skills
+
+In Agent mode the model can list enabled skills and request just the guidance it needs. Disabling a skill stops later reads, including in an active turn. Skill guidance does not run scripts or grant permissions.
 
 ### MCP servers
 
-An enabled MCP server is not contacted until you click **Allow connection** in **Settings → MCP servers**. That permission is stored per endpoint, so a publisher endpoint change asks again; **Revoke permission** disconnects immediately. Each server row shows its state (needs permission, connecting, connected with its tool count, failed with a safe reason and **Reconnect**), its origin and whether it came from the publisher or your file. In Agent mode the model first searches the connected servers' tools (`mcp_search_tools`, a read) and then calls one (`mcp_call_tool`), which follows the MCP column of the permission table below. Arguments are checked against the tool's input schema, calls time out after **MCP call timeout** and results are bounded. Only Streamable HTTP servers are supported; stdio servers, authentication headers and secrets are not. The NexaCommons HTTP transport currently follows HTTP redirects, so allow only endpoints you trust.
+`mcp.json` servers use `transport` `stdio` (`command` + `args`, no shell metacharacters), `http` or `sse` (`url`). An enabled server is not started or contacted until you click **Allow connection** in **Config → MCP servers**. That permission is bound to the exact command line or URL, so a change asks again; **Revoke permission** disconnects immediately. Each server row shows its state (needs permission, connecting, connected with its tool count, failed with a safe reason and **Reconnect**), its command or origin and its source. In Agent mode the model first searches the connected servers' tools (`mcp_search_tools`, a read) and then calls one (`mcp_call_tool`), which follows the MCP column of the permission table below. Arguments are checked against the tool's input schema, calls time out after **MCP call timeout** and results are bounded. Authentication headers and secrets are not supported. The NexaCommons HTTP transport currently follows HTTP redirects, so allow only endpoints you trust. Older `mcpServers` entries in `app-config.json`/`settings.json` (HTTP `endpoint` only) are still accepted.
 
 ### Harness settings: context, budgets and memory
 
-**Settings** groups these as **Context**, **Budgets**, **MCP servers**, **Skills** and **Memory**, searchable with the rest. Each value shows whether it comes from **Default**, **Publisher** or **Your setting**; editing writes only that key to `user\settings.json`, and **Reset** removes your override. Changes apply from the next turn. Values outside the allowed range are rejected in the field and again by the host.
+**Config** groups these as **Context**, **Budgets**, **MCP servers**, **Skills** and **Memory**, searchable with the rest. Each value shows whether it comes from **Default**, **Publisher** or **Your setting**; editing writes only that key to `user\settings.json`, and **Reset** removes your override. Changes apply from the next turn. Values outside the allowed range are rejected in the field and again by the host.
 
 | Section | Keys (`user\settings.json`)                                                                       |
 | ------- | ------------------------------------------------------------------------------------------------- |
@@ -70,7 +86,7 @@ Phase 4 F5 checks: choose **Ask** and **Plan** in either chat view and verify th
 - **Delete** asks for confirmation, then permanently removes the conversation and its run and usage records from project history. Files you exported are unaffected.
 - Long chats show their latest 100 messages; **Load earlier messages** pages back. File references such as `` `src/app.ts:12` `` or `src/app.ts` open in the editor only when they resolve to a file inside the current project.
 - If the history database cannot be opened, Nexa reports the error and continues with an unsaved in-memory history. A damaged database is renamed `history.sqlite.corrupt-<time>` and a new one is created.
-- **Settings** includes a search box, **Open VS Code settings** and a read-only **Effective configuration** panel. API keys are never shown.
+- **Config** includes a search box, a jump bar, **Open VS Code settings** and, under **Advanced**, a read-only **Effective configuration** panel. API keys are never shown.
 - **Ask/Plan** modes are prompt profiles, not autonomous agents; **Agent** mode is described below. See **Attaching files** below.
 
 ## Attaching files
@@ -102,7 +118,7 @@ Choose what Agent may do without asking from the permissions dropdown next to th
 | **Unrestricted in session**    | allow | allow         | allow   | allow    | allow    | allow       | blocked |
 | **Unrestricted**               | allow | allow         | allow   | allow    | allow    | allow       | blocked |
 
-MCP search and memory recall count as reads. MCP tools are offered only when a server is enabled **and** you allowed its connection in Settings; memory tools only when you turned memory on.
+MCP search and memory recall count as reads. MCP tools are offered only when a server is enabled **and** you allowed its connection in Config; memory tools only when you turned memory on.
 
 - The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. Preset names are shared with Flex Chat through NexaCommons (`@nexa-commons/sdk/permissions`). Identifiers stored by earlier versions migrate automatically: "Ask before changes" (`ask`) → **Ask to run tools**, `ask-always` → **Ask every time**, `autonomous` (formerly "Fully autonomous") → **Unrestricted**. This applies to saved defaults and configuration files.
 - Under **Unrestricted in session** and **Unrestricted**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.
@@ -152,9 +168,9 @@ Logging is a first-class feature. See the [logging design](DOCS/DESIGN/LOGGING/N
 
 ## Configuration and privacy
 
-- User configuration: `%USERPROFILE%\\.nexa\\configs\\apps\\nexa-harness\\user`.
+- Publisher configuration: `%USERPROFILE%\\.nexa\\configs\\nexa-harness` (replaced by each sync). Your configuration: `%USERPROFILE%\\.nexa\\configs\\user` (never touched by sync).
 - Providers and models come from the publisher: DeepSeek, OpenAI, Anthropic, Google, xAI (Grok), Moonshot (Kimi) and a Custom OpenAI-compatible endpoint. Every provider except DeepSeek uses the built-in OpenAI-compatible adapter at its publisher-defined HTTPS endpoint. Each provider needs its own API key (**Set API key** in Settings).
-- The Model dropdown lists the publisher's `models/recommended-models.json` suggestions by display name, plus models found with **Refresh models**. To add or hide suggestions, put a `user\\models\\recommended-models.json` with the same shape in the user folder; an entry with `"hidden": true` removes a suggestion. An optional `contextWindowTokens` (integer, 1,024–100,000,000) declares a model's context window. Catalogs that use this field require extension 0.3.0 or later.
+- The Model dropdown lists the publisher's `models/recommended-models.json` suggestions by display name, plus models found with **Refresh models**. To add or hide suggestions, put a `models\\recommended-models.json` with the same shape in your config folder (**Edit my recommended models** in Config); an entry with `"hidden": true` removes a suggestion. An optional `contextWindowTokens` (integer, 1,024–100,000,000) declares a model's context window. Catalogs that use this field require extension 0.3.0 or later.
 - The bottom model strip shows, after **Change**:
   - DeepSeek peak/off-peak billing and the time to the next change. This appears only for the DeepSeek provider; peak is 01:00–04:00 and 06:00–10:00 UTC, Monday–Friday, shown in your local time. Chinese public holidays, which DeepSeek also bills off-peak, are not shown.
   - Conversation tokens: provider-reported input + output, summed across all turns, including cancelled and failed turns. It is prefixed with `≥` when some turns reported no usage.

@@ -26,6 +26,7 @@ vi.mock("@nexa-commons/sdk/config", async (importOriginal) => ({
 }));
 
 let root: string;
+let userRoot: string;
 const context = {
   extension: { packageJSON: { version: "0.3.0" } },
 } as ExtensionContext;
@@ -46,7 +47,8 @@ async function service() {
 beforeEach(async () => {
   vi.resetModules();
   state.home = await mkdtemp(join(tmpdir(), "nexa-config-"));
-  root = join(state.home, ".nexa", "configs", "apps", "nexa-harness");
+  root = join(state.home, ".nexa", "configs", "nexa-harness");
+  userRoot = join(state.home, ".nexa", "configs", "user");
   await put(join(root, "version.txt"), "1.5.0\n");
   await put(join(root, "prompts", "assistant.md"), "Help with coding.");
   await put(
@@ -131,7 +133,7 @@ describe("configured skills", () => {
       "no longer enabled",
     );
     expect(
-      JSON.parse(await readFile(join(root, "user", "settings.json"), "utf8")),
+      JSON.parse(await readFile(join(userRoot, "settings.json"), "utf8")),
     ).toMatchObject({
       modelId: "deepseek-reasoner",
       resourceOverrides: { skills: { review: false } },
@@ -151,5 +153,116 @@ describe("configured skills", () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow("missing, invalid, or no longer enabled");
+  });
+});
+
+describe("publisher and user config folders", () => {
+  const section = (id: string, order: number, body: string) =>
+    `---\nid: ${id}\norder: ${order}\nkind: section\njoin: newline\nenabled: always\nrenderer: static\n---\n${body}\n`;
+
+  it("moves the legacy layout into the publisher and user zones without overwriting", async () => {
+    const publisherConfig = await readFile(
+      join(root, "app-config", "app-config.json"),
+      "utf8",
+    );
+    await rm(join(state.home, ".nexa"), { recursive: true, force: true });
+    const legacy = join(state.home, ".nexa", "configs", "apps", "nexa-harness");
+    await put(join(legacy, "version.txt"), "1.4.0\n");
+    await put(join(legacy, "prompts", "assistant.md"), "Legacy persona.");
+    await put(join(legacy, "app-config", "app-config.json"), publisherConfig);
+    await put(
+      join(legacy, "user", "settings.json"),
+      JSON.stringify({ schemaVersion: 1, modelId: "deepseek-reasoner" }),
+    );
+    const config = await service();
+    expect(await readFile(join(root, "version.txt"), "utf8")).toBe("1.4.0\n");
+    expect(
+      JSON.parse(await readFile(join(userRoot, "settings.json"), "utf8")),
+    ).toEqual({ schemaVersion: 1, modelId: "deepseek-reasoner" });
+    expect(config.snapshot.settings.modelId).toBe("deepseek-reasoner");
+    await expect(
+      readFile(join(root, "user", "settings.json"), "utf8"),
+    ).rejects.toThrow();
+  });
+
+  it("lets user prompts and servers override the publisher and reports invalid user files", async () => {
+    await put(
+      join(root, "prompts", "10-style.md"),
+      section("style", 10, "Publisher style."),
+    );
+    await put(
+      join(root, "mcp", "mcp.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        servers: [
+          {
+            id: "playwright",
+            name: "Playwright",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@playwright/mcp@latest"],
+          },
+        ],
+      }),
+    );
+    await put(
+      join(userRoot, "prompts", "10-style.md"),
+      section("style", 10, "My style."),
+    );
+    await put(join(userRoot, "voice", "providers.json"), "{ not json");
+    const config = await service();
+    const style = config.snapshot.prompts.sources.find(
+      (source) => source.id === "style",
+    );
+    expect(style).toMatchObject({ source: "user", overridden: true });
+    expect(style?.lines).toContain("My style.");
+    expect(config.snapshot.settings.mcpServers[0]).toMatchObject({
+      id: "playwright",
+      transport: "stdio",
+      enabled: false,
+      source: "publisher",
+    });
+    expect(config.snapshot.issues).toEqual([
+      expect.objectContaining({ zone: "user", file: "voice/providers.json" }),
+    ]);
+  });
+
+  it("copies one publisher server into the user zone for editing and resets it", async () => {
+    await put(
+      join(root, "mcp", "mcp.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        servers: [
+          { id: "a", name: "A", transport: "http", url: "https://a.test/mcp" },
+          { id: "b", name: "B", transport: "http", url: "https://b.test/mcp" },
+        ],
+      }),
+    );
+    const config = await service();
+    const path = await config.ensureUserFile("mcpServers", "b");
+    expect(path).toBe(join(userRoot, "mcp", "mcp.json"));
+    const copied = JSON.parse(await readFile(path, "utf8")) as {
+      servers: { id: string; name: string }[];
+    };
+    expect(copied.servers.map(({ id }) => id)).toEqual(["b"]);
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...copied,
+        servers: [{ ...copied.servers[0], name: "Mine" }],
+      }),
+    );
+    await config.saveResourcePreference("mcpServers", "b", true);
+    const edited = await config.refreshUserSettings();
+    expect(
+      edited.settings.mcpServers.find((server) => server.id === "b"),
+    ).toMatchObject({ name: "Mine", source: "user", overridden: true });
+
+    const reset = await config.resetUserFile("mcpServers", "b");
+    expect(
+      reset.settings.mcpServers.find((server) => server.id === "b"),
+    ).toMatchObject({ name: "B", source: "publisher", enabled: false });
+    await expect(readFile(path, "utf8")).rejects.toThrow();
+    expect(reset.userSettings.resourceOverrides?.mcpServers).toEqual({});
   });
 });

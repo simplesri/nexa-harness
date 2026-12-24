@@ -277,7 +277,7 @@ It then copies only the signed files to `cloudflare-pre-push/scripts/`, which is
    - It fetches `release.json`, then `release.json.sig`, then only the listed files.
    - Each response is size-bounded, and redirects are refused.
 2. It verifies the download with the compiled-in keys, rollback floor and revocations.
-3. It installs the verified files in `%USERPROFILE%\.nexa\configs\apps\nexa-harness\scripts` and keeps a separate verified copy in VS Code global storage (`verified-scripts/v<n>`). If config sync removes the app's `scripts` directory, the toolbox can restore it from the re-verified cache without downloading or executing any scripts.
+3. It installs the verified files in `%USERPROFILE%\.nexa\configs\nexa-harness\scripts` (before 0.4.0: `configs\apps\nexa-harness\scripts`) and keeps a separate verified copy in VS Code global storage (`verified-scripts/v<n>`). If config sync removes the app's `scripts` directory, the toolbox can restore it from the re-verified cache without downloading or executing any scripts.
 4. An absent, partial, or rejected release is retried on the next start and does not replace the previous verified cache. If writing the app directory fails, look for `scripts.publisher.install_failed` in the logs. Config sync never writes scripts into the `user` directory.
 5. Declining a config update also defers the hosted scripts while the newer config is pending.
 

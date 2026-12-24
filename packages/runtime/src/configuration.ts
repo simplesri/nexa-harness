@@ -1,9 +1,24 @@
 import { z } from "zod";
 import {
   mergeCatalogZones,
-  mergeZoneItems,
   safeEndpointSchema,
 } from "@nexa-commons/sdk/config/policy";
+import {
+  DEFAULT_THEME,
+  themeSchema,
+  type Theme,
+} from "@nexa-commons/sdk/theme";
+import {
+  resolveMcpServers,
+  resolvePrompts,
+  resolveSkills,
+  type EffectiveMcpServer,
+  type EffectivePrompt,
+  type EffectiveSkill,
+  type McpCatalog,
+  type PromptCatalogEntry,
+  type SkillCatalogEntry,
+} from "./configFolders.js";
 import { SETTING_LIMITS } from "./settings.js";
 import {
   DEFAULT_PERMISSION_PRESET,
@@ -109,12 +124,13 @@ function resourceList<S extends typeof skillSchema | typeof mcpServerSchema>(
     );
 }
 
+/** Inline lists predate the `mcp/` and `skills/` folders; still honoured. */
 const resourceConfigFields = {
   mcpServers: resourceList(mcpServerSchema).optional(),
   skills: resourceList(skillSchema).optional(),
 };
 
-const mergeResourceSettings = mergeZoneItems;
+const appearanceSchema = z.object({ theme: themeSchema.optional() }).strict();
 
 export const PROVIDER_ADAPTERS = ["deepseek", "openai-compatible"] as const;
 export type ProviderAdapter = (typeof PROVIDER_ADAPTERS)[number];
@@ -184,6 +200,7 @@ export const publisherConfigSchema = z
     providers: z.array(providerSchema).min(1).max(50),
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
+    appearance: appearanceSchema.optional(),
     ...resourceConfigFields,
     ...harnessPublisherFields,
   })
@@ -219,12 +236,14 @@ export const userSettingsSchema = z
     endpointOverrides: z.record(z.string(), safeEndpoint).default({}),
     agent: agentConfigSchema.optional(),
     attachments: attachmentsConfigSchema.optional(),
+    appearance: appearanceSchema.optional(),
     ...resourceConfigFields,
     ...harnessUserFields,
     resourceOverrides: z
       .object({
         mcpServers: resourceOverridesSchema.optional(),
         skills: resourceOverridesSchema.optional(),
+        prompts: resourceOverridesSchema.optional(),
       })
       .strict()
       .optional(),
@@ -346,14 +365,22 @@ export interface EffectiveSettings extends EffectiveHarnessSettings {
   readonly attachments: EffectiveAttachmentSettings;
   readonly mcpServers: readonly EffectiveMcpServer[];
   readonly skills: readonly EffectiveSkill[];
+  readonly prompts: readonly EffectivePrompt[];
+  readonly appearance: { readonly theme: Theme };
 }
 
-export type EffectiveMcpServer = z.infer<typeof mcpServerSchema> & {
-  readonly source: "publisher" | "user";
-};
-export type EffectiveSkill = z.infer<typeof skillSchema> & {
-  readonly source: "publisher" | "user";
-};
+/** Parsed folder catalogs the host passes to {@link resolveEffectiveSettings}. */
+export interface ConfigFolders {
+  readonly mcp?: {
+    readonly publisher?: McpCatalog | undefined;
+    readonly user?: McpCatalog | undefined;
+  };
+  readonly skills?: {
+    readonly publisher?: readonly SkillCatalogEntry[] | undefined;
+    readonly user?: readonly SkillCatalogEntry[] | undefined;
+  };
+  readonly prompts?: readonly PromptCatalogEntry[];
+}
 
 /**
  * Resolves Agent permission options. The user zone may narrow the offered
@@ -408,6 +435,7 @@ export function resolveAttachmentSettings(
 export function resolveEffectiveSettings(
   rawPublisher: unknown,
   rawUserSettings: unknown,
+  folders: ConfigFolders = {},
 ): EffectiveSettings {
   const publisher = publisherConfigSchema.parse(rawPublisher);
   const userSettings = userSettingsSchema.parse(rawUserSettings);
@@ -453,16 +481,30 @@ export function resolveEffectiveSettings(
       publisher.attachments,
       userSettings.attachments,
     ),
-    mcpServers: mergeResourceSettings(
-      publisher.mcpServers,
-      userSettings.mcpServers,
-      userSettings.resourceOverrides?.mcpServers,
+    mcpServers: resolveMcpServers({
+      publisherInline: publisher.mcpServers,
+      userInline: userSettings.mcpServers,
+      publisherCatalog: folders.mcp?.publisher,
+      userCatalog: folders.mcp?.user,
+      overrides: userSettings.resourceOverrides?.mcpServers,
+    }),
+    skills: resolveSkills({
+      publisherInline: publisher.skills,
+      userInline: userSettings.skills,
+      publisherFolder: folders.skills?.publisher,
+      userFolder: folders.skills?.user,
+      overrides: userSettings.resourceOverrides?.skills,
+    }),
+    prompts: resolvePrompts(
+      folders.prompts,
+      userSettings.resourceOverrides?.prompts,
     ),
-    skills: mergeResourceSettings(
-      publisher.skills,
-      userSettings.skills,
-      userSettings.resourceOverrides?.skills,
-    ),
+    appearance: {
+      theme:
+        userSettings.appearance?.theme ??
+        publisher.appearance?.theme ??
+        DEFAULT_THEME,
+    },
     ...resolveHarnessSettings(publisher, userSettings),
   });
 }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import {
@@ -9,6 +10,7 @@ import {
   languages,
   Position,
   Range,
+  RelativePattern,
   Uri,
   ViewColumn,
   window,
@@ -30,7 +32,8 @@ import {
   MAX_INSPECTION_CHARS,
   MAX_MESSAGE_CHARS,
   SNAPSHOT_MESSAGE_LIMIT,
-  buildProfilePrompt,
+  catalogTitle,
+  mcpLaunchSummary,
   agentToolDefinitions,
   ATTACHMENT_LIMITS,
   BUDGET_RESOURCE_LABELS,
@@ -85,6 +88,7 @@ import { AgentWorkspace, type StagedChange } from "./agentTools.js";
 import { AgentToolHost, type PendingApprovalContext } from "./agentExecutor.js";
 import type { MemoryToolPort } from "./agentExecutor.js";
 import { McpManager } from "./mcpManager.js";
+import { composeSystemPrompt } from "./systemPrompt.js";
 import { MemoryService } from "./memoryService.js";
 import { ApprovalBroker } from "./approvals.js";
 import { ReviewController } from "./review/reviewController.js";
@@ -142,6 +146,12 @@ const DEFAULT_REVIEW_SETTINGS: EffectiveReviewSettings = {
   revealOnChange: true,
 };
 const MAX_DIAGNOSTIC_LINES = 200;
+const USER_ZONE_DEBOUNCE_MS = 400;
+const PROMPT_CONDITION_LABELS: Readonly<Record<string, string>> = {
+  always: "Every mode",
+  agent: "Agent mode",
+  "browser-tools": "Agent mode with browser tools",
+};
 
 export type InitialScreen = "chat" | "history" | "settings" | "diagnostics";
 
@@ -315,6 +325,7 @@ export class ChatHost implements WebviewViewProvider {
       }),
     );
     this.#queueCurrentFileRefresh(window.activeTextEditor);
+    this.#watchUserZone();
   }
 
   /** Adds files chosen from the Explorer or an editor to the shared chat context. */
@@ -346,11 +357,11 @@ export class ChatHost implements WebviewViewProvider {
     this.#attach(panel.webview, panel.onDidDispose, "panel");
   }
 
-  initialize(): Promise<void> {
+  initialize(options: { readonly force?: boolean } = {}): Promise<void> {
     if (this.#configurationInitialization !== undefined) {
       return this.#configurationInitialization;
     }
-    const operation = this.#initializeConfiguration();
+    const operation = this.#initializeConfiguration(options.force === true);
     this.#configurationInitialization = operation;
     return operation.finally(() => {
       if (this.#configurationInitialization === operation) {
@@ -359,12 +370,56 @@ export class ChatHost implements WebviewViewProvider {
     });
   }
 
-  async #initializeConfiguration(): Promise<void> {
+  /** "Sync now": applies a newer publisher version without asking, never downgrades. */
+  async #syncConfiguration(): Promise<void> {
+    await this.initialize({ force: true });
+  }
+
+  /**
+   * Re-reads the user zone after the user edits a file there. Changes apply
+   * from the next turn; an invalid `settings.json` keeps the last good
+   * configuration and says why.
+   */
+  #watchUserZone(): void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watcher = workspace.createFileSystemWatcher(
+      new RelativePattern(Uri.file(this.#configuration.roots.user), "**/*"),
+    );
+    const schedule = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!this.#configReady) return;
+        void this.#configuration.refreshUserSettings().then(
+          async () => {
+            this.#configurationLogger.log("info", "config.user.reloaded");
+            await this.#publishConfigState();
+          },
+          async (error: unknown) => {
+            this.#configurationLogger.log("warn", "config.user.invalid");
+            await this.#broadcast({
+              type: "action.error",
+              message: `Your configuration change was not applied: ${safeErrorMessage(error)}`,
+            });
+          },
+        );
+      }, USER_ZONE_DEBOUNCE_MS);
+    };
+    this.#context.subscriptions.push(
+      watcher,
+      watcher.onDidChange(schedule),
+      watcher.onDidCreate(schedule),
+      watcher.onDidDelete(schedule),
+      { dispose: () => timer !== undefined && clearTimeout(timer) },
+    );
+  }
+
+  async #initializeConfiguration(force: boolean): Promise<void> {
     // Set only when the publisher was reachable; the hosted scripts follow the accepted config version.
     let reachableConfigVersion: string | undefined;
     this.#setStatus("syncing", "Syncing publisher configuration…");
     try {
-      const result = await this.#configuration.initialize();
+      const result = await this.#configuration.initialize({ force });
       this.#configReady = true;
       if (result.canFetchPublisherScripts)
         reachableConfigVersion = result.snapshot.version;
@@ -806,6 +861,40 @@ export class ChatHost implements WebviewViewProvider {
           );
           await this.#publishConfigState();
           return;
+        case "config.sync":
+          await this.#syncConfiguration();
+          return;
+        case "config.theme.set":
+          await this.#configuration.saveTheme(message.theme);
+          await this.#publishConfigState();
+          return;
+        case "config.file.edit": {
+          const path = await this.#configuration.ensureUserFile(
+            message.group,
+            message.id,
+          );
+          await window.showTextDocument(Uri.file(path), { preview: false });
+          return;
+        }
+        case "config.file.reset": {
+          const answer = await window.showWarningMessage(
+            message.id === undefined
+              ? "Remove your copy of this configuration file? The publisher version applies again."
+              : `Remove your changes to "${message.id}"? The publisher version applies again, or the entry disappears if only you added it.`,
+            { modal: true },
+            "Reset",
+          );
+          if (answer !== "Reset") return;
+          await this.#configuration.resetUserFile(message.group, message.id);
+          await this.#publishConfigState();
+          return;
+        }
+        case "config.folder.open": {
+          const root = this.#configuration.roots[message.zone];
+          await mkdir(root, { recursive: true });
+          await commands.executeCommand("revealFileInOS", Uri.file(root));
+          return;
+        }
         case "config.preference.set":
           await this.#configuration.savePreference(message.key, message.value);
           await this.#publishConfigState();
@@ -981,6 +1070,19 @@ export class ChatHost implements WebviewViewProvider {
       return;
     }
     const attached = await this.#readAttachments(turnSettings.attachments);
+    const systemPrompt = composeSystemPrompt(
+      snapshot.prompts.sources,
+      turnSettings.prompts,
+      {
+        mode,
+        platform: process.platform,
+        workspaceRoot: this.#projectScope.root,
+        browserTools:
+          mode === "agent" &&
+          decidePermission(permissionPreset, "mcp", new Set()) !== "deny" &&
+          this.#mcp.hasBrowserTools(),
+      },
+    );
 
     if (
       turnSettings.context.autoCompact &&
@@ -988,7 +1090,7 @@ export class ChatHost implements WebviewViewProvider {
         contextTokens:
           this.#estimateHistoryTokens() +
           estimateTokens(text) +
-          estimateTokens(snapshot.systemPrompt),
+          estimateTokens(systemPrompt),
         windowTokens: contextWindow(snapshot, turnSettings),
         thresholdPercent: turnSettings.context.compactThresholdPercent,
       })
@@ -1037,9 +1139,7 @@ export class ChatHost implements WebviewViewProvider {
           maxOutputTokens: turnSettings.maxOutputTokens,
           mode,
           ...(mode === "agent" ? { permissionPreset } : {}),
-          promptDigest: createHash("sha256")
-            .update(snapshot.systemPrompt)
-            .digest("hex"),
+          promptDigest: createHash("sha256").update(systemPrompt).digest("hex"),
           publisherVersion: snapshot.version,
         }),
       )
@@ -1117,6 +1217,7 @@ export class ChatHost implements WebviewViewProvider {
       this.#executeTurn(
         activeTurn,
         snapshot,
+        systemPrompt,
         turnSettings,
         apiKey,
         promptHistory,
@@ -1128,6 +1229,7 @@ export class ChatHost implements WebviewViewProvider {
   async #executeTurn(
     activeTurn: ActiveTurn,
     snapshot: ConfigSnapshot,
+    systemPrompt: string,
     settings: EffectiveSettings,
     apiKey: string | undefined,
     promptHistory: readonly PromptMessage[],
@@ -1192,7 +1294,7 @@ export class ChatHost implements WebviewViewProvider {
       const promptMessages: PromptMessage[] = [
         {
           role: "system",
-          content: buildProfilePrompt(snapshot.systemPrompt, mode),
+          content: systemPrompt,
         },
         ...promptHistory,
       ];
@@ -2361,12 +2463,32 @@ export class ChatHost implements WebviewViewProvider {
         },
         userSettings: snapshot.userSettings,
         publisher: snapshot.publisher,
-        systemPrompt: {
-          characters: snapshot.systemPrompt.length,
-          sha256: createHash("sha256")
-            .update(snapshot.systemPrompt)
-            .digest("hex"),
-        },
+        systemPrompt: (() => {
+          const agentPrompt = composeSystemPrompt(
+            snapshot.prompts.sources,
+            snapshot.settings.prompts,
+            {
+              mode: "agent",
+              platform: process.platform,
+              workspaceRoot: this.#projectScope.root,
+              browserTools: this.#mcp.hasBrowserTools(),
+            },
+          );
+          return {
+            sources: snapshot.settings.prompts.map(
+              ({ id, source, enabled, condition }) => ({
+                id,
+                source,
+                enabled,
+                condition,
+              }),
+            ),
+            agentCharacters: agentPrompt.length,
+            agentSha256: createHash("sha256").update(agentPrompt).digest("hex"),
+          };
+        })(),
+        configRoots: this.#configuration.roots,
+        skippedFiles: snapshot.issues,
         apiKeys,
         history: { persistent: this.#store.persistent },
       },
@@ -2712,22 +2834,45 @@ export class ChatHost implements WebviewViewProvider {
       providers,
       models: [...(this.#models.get(snapshot.settings.provider.id) ?? [])],
       resources: {
-        mcpServers: snapshot.settings.mcpServers.map(
-          ({ id, name, source, enabled }) => ({
-            id,
-            name,
-            source,
-            enabled,
-          }),
-        ),
-        skills: snapshot.settings.skills.map(
-          ({ id, name, source, enabled }) => ({
-            id,
-            name,
-            source,
-            enabled,
-          }),
-        ),
+        mcpServers: snapshot.settings.mcpServers.map((server) => ({
+          id: server.id,
+          name: server.name,
+          source: server.source,
+          enabled: server.enabled,
+          overridden: server.overridden,
+          detail: `${server.transport} · ${mcpLaunchSummary(server)}`.slice(
+            0,
+            256,
+          ),
+          ...(server.description === undefined
+            ? {}
+            : { description: server.description.slice(0, 500) }),
+        })),
+        skills: snapshot.settings.skills.map((skill) => ({
+          id: skill.id,
+          name: skill.name,
+          source: skill.source,
+          enabled: skill.enabled,
+          overridden: skill.overridden,
+          ...(skill.description === undefined
+            ? {}
+            : { description: skill.description.slice(0, 500) }),
+        })),
+        prompts: snapshot.settings.prompts.map((prompt) => ({
+          id: prompt.id,
+          name: catalogTitle(prompt.id).slice(0, 128),
+          source: prompt.source,
+          enabled: prompt.enabled,
+          overridden: prompt.overridden,
+          detail: PROMPT_CONDITION_LABELS[prompt.condition] ?? prompt.condition,
+          ...(prompt.kind === "persona" ? { locked: true } : {}),
+        })),
+      },
+      voice: [...snapshot.voice],
+      appearance: { theme: snapshot.settings.appearance.theme },
+      configInfo: {
+        version: snapshot.version.slice(0, 64),
+        issues: [...snapshot.issues],
       },
       preferences: [
         ...describeHarnessPreferences(

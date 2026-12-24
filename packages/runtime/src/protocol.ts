@@ -10,6 +10,7 @@ import {
 import { SETTING_LIMITS } from "./settings.js";
 import { HARNESS_PREFERENCE_KEYS } from "./harnessSettings.js";
 import { REVIEW_MODES, REVIEW_VIEWS } from "./configuration.js";
+import { themeSchema } from "@nexa-commons/sdk/theme";
 import {
   GRANTABLE_OPERATIONS,
   PERMISSION_PRESETS,
@@ -22,6 +23,15 @@ export * from "./observability/projection.js";
 export * from "./permissions.js";
 export * from "./settings.js";
 export {
+  DEFAULT_THEME,
+  THEMES,
+  THEME_OPTIONS,
+  isTheme,
+  themeCustomProperties,
+  type Theme,
+  type ThemeOption,
+} from "@nexa-commons/sdk/theme";
+export {
   HARNESS_PREFERENCE_DESCRIPTORS,
   HARNESS_SECTIONS,
   type HarnessPreferenceDescriptor,
@@ -30,8 +40,22 @@ export {
 } from "./harnessSettings.js";
 
 export const PROTOCOL_VERSION = 1;
-export const RESOURCE_SETTING_GROUPS = ["mcpServers", "skills"] as const;
+export const RESOURCE_SETTING_GROUPS = [
+  "mcpServers",
+  "skills",
+  "prompts",
+] as const;
 export type ResourceSettingGroup = (typeof RESOURCE_SETTING_GROUPS)[number];
+/** Configuration files the Config tab can open in the user zone or reset. */
+export const CONFIG_FILE_GROUPS = [
+  "prompts",
+  "skills",
+  "mcpServers",
+  "models",
+  "voice",
+  "settings",
+] as const;
+export type ConfigFileGroup = (typeof CONFIG_FILE_GROUPS)[number];
 const resourceSettingIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 const resourceSettingViewSchema = z
   .object({
@@ -39,9 +63,39 @@ const resourceSettingViewSchema = z
     name: z.string().min(1).max(128),
     source: z.enum(["publisher", "user"]),
     enabled: z.boolean(),
+    description: z.string().max(500).optional(),
+    /** A user file replaced the publisher entry with the same id. */
+    overridden: z.boolean().optional(),
+    /** Launch summary, condition or mode, shown as secondary text. */
+    detail: z.string().max(256).optional(),
+    /** The entry cannot be turned off (the prompt persona). */
+    locked: z.boolean().optional(),
   })
   .strict();
 export type ResourceSettingView = z.infer<typeof resourceSettingViewSchema>;
+
+const voiceProviderViewSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    label: z.string().min(1).max(128),
+    mode: z.enum(["offline", "cloud"]),
+    capabilities: z.array(z.enum(["stt", "tts"])).max(2),
+    enabled: z.boolean(),
+    source: z.enum(["publisher", "user"]),
+    overridden: z.boolean(),
+  })
+  .strict();
+export type VoiceProviderView = z.infer<typeof voiceProviderViewSchema>;
+
+const configIssueSchema = z
+  .object({
+    zone: z.enum(["publisher", "user"]),
+    /** Path relative to the zone root. */
+    file: z.string().min(1).max(256),
+    message: z.string().min(1).max(500),
+  })
+  .strict();
+export type ConfigIssue = z.infer<typeof configIssueSchema>;
 
 export const MAX_MEMORY_VIEW_RECORDS = 500;
 export const MAX_MEMORY_CONTENT_CHARS = 2_000;
@@ -417,6 +471,31 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("chat.cancel") }).strict(),
   z.object({ type: z.literal("session.new") }).strict(),
   z.object({ type: z.literal("config.retry") }).strict(),
+  /** User-initiated sync: pulls the publisher folder even when the version looks current. */
+  z.object({ type: z.literal("config.sync") }).strict(),
+  z
+    .object({ type: z.literal("config.theme.set"), theme: themeSchema })
+    .strict(),
+  z
+    .object({
+      type: z.literal("config.file.edit"),
+      group: z.enum(CONFIG_FILE_GROUPS),
+      id: resourceSettingIdSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("config.file.reset"),
+      group: z.enum(CONFIG_FILE_GROUPS),
+      id: resourceSettingIdSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("config.folder.open"),
+      zone: z.enum(["publisher", "user"]),
+    })
+    .strict(),
   z
     .object({
       type: z.literal("config.resource.set"),
@@ -822,6 +901,17 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
         .object({
           mcpServers: z.array(resourceSettingViewSchema).max(128),
           skills: z.array(resourceSettingViewSchema).max(128),
+          prompts: z.array(resourceSettingViewSchema).max(64).optional(),
+        })
+        .strict()
+        .optional(),
+      voice: z.array(voiceProviderViewSchema).max(32).optional(),
+      appearance: z.object({ theme: themeSchema }).strict().optional(),
+      /** Publisher configuration version and files the loader skipped. */
+      configInfo: z
+        .object({
+          version: z.string().min(1).max(64),
+          issues: z.array(configIssueSchema).max(50),
         })
         .strict()
         .optional(),

@@ -2,7 +2,10 @@ import { useEffect, useId, useState } from "react";
 import {
   HARNESS_PREFERENCE_DESCRIPTORS,
   MAX_MEMORY_CONTENT_CHARS,
+  THEME_OPTIONS,
+  DEFAULT_THEME,
   matchesSettingSearch,
+  type ConfigFileGroup,
   type HarnessPreferenceDescriptor,
   type HarnessSection,
   type McpServerStatus,
@@ -10,18 +13,62 @@ import {
   type MemoryScope,
   type PreferenceView,
   type ResourceSettingView,
+  type VoiceProviderView,
 } from "@nexa-harness/runtime/protocol";
 import { send } from "./bridge.js";
 import type { ConfigurationState, MemoryState } from "./types.js";
 
-type SectionId = "context" | "budget" | "mcp" | "skills" | "memory";
+export type SectionId =
+  | "prompts"
+  | "skills"
+  | "mcp"
+  | "voice"
+  | "context"
+  | "budget"
+  | "memory"
+  | "appearance";
 
-const SECTIONS: readonly {
+export const HARNESS_SECTIONS: readonly {
   readonly id: SectionId;
   readonly title: string;
   readonly description: string;
   readonly keywords: readonly string[];
 }[] = [
+  {
+    id: "prompts",
+    title: "Prompts",
+    description:
+      "The instructions sent to the model, in order. Turn sections off, or customize one to keep your own copy in your config folder. The persona is always included.",
+    keywords: ["prompts", "system prompt", "instructions", "persona", "policy"],
+  },
+  {
+    id: "skills",
+    title: "Skills",
+    description:
+      "Guidance the agent can load on demand in Agent mode. Enabling a skill does not authorize scripts.",
+    keywords: ["skills", "instructions", "guidance"],
+  },
+  {
+    id: "mcp",
+    title: "MCP servers",
+    description:
+      "Tool servers from the publisher or your mcp.json. A server starts only after you allow it; its tools then appear in Agent mode and follow your permission preset.",
+    keywords: [
+      "mcp",
+      "tools",
+      "servers",
+      "connection",
+      "consent",
+      "playwright",
+    ],
+  },
+  {
+    id: "voice",
+    title: "Voice",
+    description:
+      "Speech providers offered by the configuration. Voice input is planned; these entries are not used yet.",
+    keywords: ["voice", "speech", "dictation", "stt", "tts"],
+  },
   {
     id: "context",
     title: "Context",
@@ -37,25 +84,18 @@ const SECTIONS: readonly {
     keywords: ["budget", "limit", "tokens", "time", "tool calls", "cost"],
   },
   {
-    id: "mcp",
-    title: "MCP servers",
-    description:
-      "Remote MCP tool servers from the publisher or your settings. A server connects only after you allow it; its tools then appear in Agent mode and follow your permission preset.",
-    keywords: ["mcp", "tools", "servers", "connection", "consent"],
-  },
-  {
-    id: "skills",
-    title: "Skills",
-    description:
-      "Enabled skills are available on demand in Agent mode when their guidance file is installed. Enabling a skill does not authorize scripts.",
-    keywords: ["skills", "instructions", "guidance"],
-  },
-  {
     id: "memory",
     title: "Memory",
     description:
       "Optional memory stored only on this computer. Project memory lives in the project's .nexa folder; user memory follows you across projects. Nothing is uploaded.",
     keywords: ["memory", "remember", "recall", "retention", "privacy"],
+  },
+  {
+    id: "appearance",
+    title: "Appearance",
+    description:
+      "Colour theme for the Nexa views. System follows VS Code; high-contrast themes always use VS Code colours.",
+    keywords: ["appearance", "theme", "colour", "color", "dark", "look"],
   },
 ];
 
@@ -73,43 +113,66 @@ const MCP_STATE_LABELS: Readonly<Record<McpServerStatus["state"], string>> = {
   failed: "Connection failed",
 };
 
+const PREFERENCE_SECTIONS: ReadonlySet<SectionId> = new Set([
+  "context",
+  "budget",
+  "memory",
+]);
+
 function descriptorsFor(
-  section: HarnessSection,
+  section: SectionId,
 ): readonly HarnessPreferenceDescriptor[] {
+  if (!PREFERENCE_SECTIONS.has(section)) return [];
   return HARNESS_PREFERENCE_DESCRIPTORS.filter(
-    (item) => item.section === section,
+    (item) => item.section === (section as HarnessSection),
   );
 }
 
-function sectionMatches(
-  query: string,
-  section: (typeof SECTIONS)[number],
+function sectionResources(
+  id: SectionId,
   config: ConfigurationState,
-): boolean {
-  const descriptors =
-    section.id === "skills" ? [] : descriptorsFor(section.id as HarnessSection);
-  const resources =
-    section.id === "mcp"
-      ? (config.resources?.mcpServers ?? [])
-      : section.id === "skills"
-        ? (config.resources?.skills ?? [])
-        : [];
-  return matchesSettingSearch(query, [
-    section.title,
-    ...section.keywords,
-    ...descriptors.flatMap((item) => [item.label, item.description]),
-    ...resources.flatMap(({ id, name }) => [id, name]),
-  ]);
+): readonly { readonly id: string; readonly name: string }[] {
+  switch (id) {
+    case "prompts":
+      return config.resources?.prompts ?? [];
+    case "skills":
+      return config.resources?.skills ?? [];
+    case "mcp":
+      return config.resources?.mcpServers ?? [];
+    case "voice":
+      return (config.voice ?? []).map(({ id: key, label }) => ({
+        id: key,
+        name: label,
+      }));
+    case "appearance":
+      return THEME_OPTIONS.map(({ id: key, label }) => ({
+        id: key,
+        name: label,
+      }));
+    default:
+      return [];
+  }
 }
 
-/** Sections that match the Settings search, for the "no results" message. */
+/** Config sections that match the search, in display order. */
 export function visibleHarnessSections(
   query: string,
   config: ConfigurationState,
 ): readonly SectionId[] {
   if (!config.ready) return [];
-  return SECTIONS.filter((section) =>
-    sectionMatches(query, section, config),
+  return HARNESS_SECTIONS.filter((section) =>
+    matchesSettingSearch(query, [
+      section.title,
+      ...section.keywords,
+      ...descriptorsFor(section.id).flatMap((item) => [
+        item.label,
+        item.description,
+      ]),
+      ...sectionResources(section.id, config).flatMap(({ id, name }) => [
+        id,
+        name,
+      ]),
+    ]),
   ).map(({ id }) => id);
 }
 
@@ -132,50 +195,230 @@ export function HarnessSettings({
   );
   return (
     <>
-      {SECTIONS.filter(({ id }) => visible.has(id)).map((section) => (
+      {HARNESS_SECTIONS.filter(({ id }) => visible.has(id)).map((section) => (
         <fieldset
           key={section.id}
-          className="settings-form harness-section"
+          id={`config-${section.id}`}
+          className="settings-form harness-section config-card"
           aria-labelledby={`settings-section-${section.id}`}
         >
           <legend id={`settings-section-${section.id}`}>{section.title}</legend>
           <p className="field-hint">{section.description}</p>
-          {section.id === "mcp" && (
-            <McpServers
-              resources={config.resources?.mcpServers ?? []}
-              statuses={mcp}
+          {section.id === "prompts" && (
+            <ResourceToggles
+              group="prompts"
+              resources={config.resources?.prompts ?? []}
+              empty="No prompt files found."
             />
           )}
           {section.id === "skills" && (
-            <ResourceToggles
-              group="skills"
-              resources={config.resources?.skills ?? []}
-            />
+            <>
+              <ResourceToggles
+                group="skills"
+                resources={config.resources?.skills ?? []}
+                empty="No skills configured."
+              />
+              <FolderHint what="a skill" path="skills/<id>/SKILL.md" />
+            </>
           )}
-          {section.id !== "skills" && (
+          {section.id === "mcp" && (
+            <>
+              <McpServers
+                resources={config.resources?.mcpServers ?? []}
+                statuses={mcp}
+              />
+              <FileButton group="mcpServers" label="Add a server in mcp.json" />
+            </>
+          )}
+          {section.id === "voice" && (
+            <VoiceProviders providers={config.voice ?? []} />
+          )}
+          {section.id === "appearance" && (
+            <ThemePicker theme={config.appearance?.theme ?? DEFAULT_THEME} />
+          )}
+          {PREFERENCE_SECTIONS.has(section.id) && (
             <div className="settings-grid">
-              {descriptorsFor(section.id as HarnessSection).map(
-                (descriptor) => {
-                  const view = preferences.get(descriptor.key);
-                  return view === undefined ? null : (
-                    <PreferenceField
-                      key={descriptor.key}
-                      descriptor={descriptor}
-                      view={view}
-                      locked={
-                        descriptor.key === "memory.enabled" &&
-                        config.memoryAvailable === false
-                      }
-                    />
-                  );
-                },
-              )}
+              {descriptorsFor(section.id).map((descriptor) => {
+                const view = preferences.get(descriptor.key);
+                return view === undefined ? null : (
+                  <PreferenceField
+                    key={descriptor.key}
+                    descriptor={descriptor}
+                    view={view}
+                    locked={
+                      descriptor.key === "memory.enabled" &&
+                      config.memoryAvailable === false
+                    }
+                  />
+                );
+              })}
             </div>
           )}
           {section.id === "memory" && <MemoryRecords memory={memory} />}
         </fieldset>
       ))}
     </>
+  );
+}
+
+/** Where an entry comes from: the publisher, the user, or a user copy replacing the publisher's. */
+export function EntrySource({
+  source,
+  overridden,
+}: {
+  readonly source: "publisher" | "user";
+  readonly overridden?: boolean | undefined;
+}) {
+  if (source === "publisher")
+    return <span className="source-badge publisher">Publisher</span>;
+  return (
+    <span className={`source-badge user${overridden ? " overridden" : ""}`}>
+      {overridden ? "Yours · replaces publisher" : "Yours"}
+    </span>
+  );
+}
+
+/** Customize (copy to the user folder) or edit the user copy, and reset it. */
+function EntryActions({
+  group,
+  id,
+  name,
+  source,
+}: {
+  readonly group: ConfigFileGroup;
+  readonly id: string;
+  readonly name: string;
+  readonly source: "publisher" | "user";
+}) {
+  return (
+    <span className="entry-actions">
+      <button
+        type="button"
+        className="text-button"
+        aria-label={`${source === "user" ? "Edit" : "Customize"} ${name}`}
+        onClick={() => send({ type: "config.file.edit", group, id })}
+      >
+        {source === "user" ? "Edit" : "Customize"}
+      </button>
+      {source === "user" && (
+        <button
+          type="button"
+          className="text-button"
+          aria-label={`Reset ${name}`}
+          onClick={() => send({ type: "config.file.reset", group, id })}
+        >
+          Reset
+        </button>
+      )}
+    </span>
+  );
+}
+
+function FileButton({
+  group,
+  label,
+}: {
+  readonly group: ConfigFileGroup;
+  readonly label: string;
+}) {
+  return (
+    <span className="inline-actions">
+      <button
+        type="button"
+        className="secondary-button"
+        onClick={() => send({ type: "config.file.edit", group })}
+      >
+        {label}
+      </button>
+    </span>
+  );
+}
+
+function FolderHint({
+  what,
+  path,
+}: {
+  readonly what: string;
+  readonly path: string;
+}) {
+  return (
+    <span className="inline-actions">
+      <button
+        type="button"
+        className="secondary-button"
+        onClick={() => send({ type: "config.folder.open", zone: "user" })}
+      >
+        Open my config folder
+      </button>
+      <span className="field-hint">
+        To add {what}, create <code>{path}</code> there.
+      </span>
+    </span>
+  );
+}
+
+function ThemePicker({ theme }: { readonly theme: string }) {
+  return (
+    <div className="theme-picker" role="group" aria-label="Colour theme">
+      {THEME_OPTIONS.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          className={
+            option.id === theme ? "theme-option selected" : "theme-option"
+          }
+          aria-pressed={option.id === theme}
+          onClick={() => send({ type: "config.theme.set", theme: option.id })}
+        >
+          <span
+            className="theme-swatch"
+            aria-hidden="true"
+            style={{ background: option.swatch }}
+          />
+          <span className="theme-text">
+            <strong>{option.label}</strong>
+            <span className="field-hint">{option.description}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function VoiceProviders({
+  providers,
+}: {
+  readonly providers: readonly VoiceProviderView[];
+}) {
+  if (providers.length === 0)
+    return <p className="field-hint">No voice providers configured.</p>;
+  return (
+    <ul className="resource-list" aria-label="Voice providers">
+      {providers.map((provider) => (
+        <li key={provider.id} className="resource-row">
+          <span className="entry-main">
+            <span className="entry-name">{provider.label}</span>
+            <span className="field-hint">
+              {provider.mode === "offline" ? "On this computer" : "Cloud"} ·{" "}
+              {provider.capabilities
+                .map((item) => (item === "stt" ? "dictation" : "speech"))
+                .join(", ")}
+              {provider.enabled ? "" : " · off"}
+            </span>
+          </span>
+          <EntrySource
+            source={provider.source}
+            overridden={provider.overridden}
+          />
+          <EntryActions
+            group="voice"
+            id={provider.id}
+            name={provider.label}
+            source={provider.source}
+          />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -317,33 +560,53 @@ function PreferenceField({
 function ResourceToggles({
   group,
   resources,
+  empty,
 }: {
-  readonly group: "skills" | "mcpServers";
+  readonly group: "skills" | "prompts";
   readonly resources: readonly ResourceSettingView[];
+  readonly empty: string;
 }) {
-  if (resources.length === 0) return <p>None configured.</p>;
+  if (resources.length === 0) return <p className="field-hint">{empty}</p>;
   return (
     <ul className="resource-list">
-      {resources.map(({ id, name, source, enabled }) => (
-        <li key={id} className="resource-row">
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(event) =>
-                send({
-                  type: "config.resource.set",
-                  group,
-                  id,
-                  enabled: event.currentTarget.checked,
-                })
-              }
-            />
-            <span>{name}</span>
-          </label>
-          <span className={`source-badge ${source}`}>
-            {source === "user" ? "Your entry" : "Publisher"}
+      {resources.map((resource) => (
+        <li key={resource.id} className="resource-row">
+          <span className="entry-main">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={resource.enabled}
+                disabled={resource.locked === true}
+                onChange={(event) =>
+                  send({
+                    type: "config.resource.set",
+                    group,
+                    id: resource.id,
+                    enabled: event.currentTarget.checked,
+                  })
+                }
+              />
+              <span className="entry-name">{resource.name}</span>
+            </label>
+            {(resource.detail !== undefined || resource.locked === true) && (
+              <span className="field-hint">
+                {resource.locked === true ? "Always included" : resource.detail}
+              </span>
+            )}
+            {resource.description !== undefined && (
+              <span className="entry-description">{resource.description}</span>
+            )}
           </span>
+          <EntrySource
+            source={resource.source}
+            overridden={resource.overridden}
+          />
+          <EntryActions
+            group={group}
+            id={resource.id}
+            name={resource.name}
+            source={resource.source}
+          />
         </li>
       ))}
     </ul>
@@ -357,7 +620,8 @@ function McpServers({
   readonly resources: readonly ResourceSettingView[];
   readonly statuses: readonly McpServerStatus[];
 }) {
-  if (resources.length === 0) return <p>No MCP servers configured.</p>;
+  if (resources.length === 0)
+    return <p className="field-hint">No MCP servers configured.</p>;
   const byId = new Map(statuses.map((status) => [status.id, status]));
   return (
     <ul className="resource-list" aria-label="MCP servers">
@@ -365,24 +629,38 @@ function McpServers({
         const status = byId.get(resource.id);
         return (
           <li key={resource.id} className="resource-row mcp-row">
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={resource.enabled}
-                onChange={(event) =>
-                  send({
-                    type: "config.resource.set",
-                    group: "mcpServers",
-                    id: resource.id,
-                    enabled: event.currentTarget.checked,
-                  })
-                }
-              />
-              <span>{resource.name}</span>
-            </label>
-            <span className={`source-badge ${resource.source}`}>
-              {resource.source === "user" ? "Your entry" : "Publisher"}
+            <span className="entry-main">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={resource.enabled}
+                  onChange={(event) =>
+                    send({
+                      type: "config.resource.set",
+                      group: "mcpServers",
+                      id: resource.id,
+                      enabled: event.currentTarget.checked,
+                    })
+                  }
+                />
+                <span className="entry-name">{resource.name}</span>
+              </label>
+              {resource.description !== undefined && (
+                <span className="entry-description">
+                  {resource.description}
+                </span>
+              )}
             </span>
+            <EntrySource
+              source={resource.source}
+              overridden={resource.overridden}
+            />
+            <EntryActions
+              group="mcpServers"
+              id={resource.id}
+              name={resource.name}
+              source={resource.source}
+            />
             {status !== undefined && (
               <span
                 className={`mcp-state ${status.state}`}
@@ -394,11 +672,11 @@ function McpServers({
                   ` · ${status.toolCount} tool${status.toolCount === 1 ? "" : "s"}`}
               </span>
             )}
-            {status !== undefined && (
-              <span className="field-hint mcp-detail">
-                {status.origin}
-                {status.message === undefined ? "" : ` — ${status.message}`}
-              </span>
+            {(status !== undefined || resource.detail !== undefined) && (
+              <code className="field-hint mcp-detail">
+                {status?.origin ?? resource.detail}
+                {status?.message === undefined ? "" : ` — ${status.message}`}
+              </code>
             )}
             <span className="inline-actions">
               {resource.enabled && status?.consented === false && (

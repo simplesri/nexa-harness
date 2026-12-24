@@ -384,7 +384,7 @@ test("New chat returns to the Chat tab, clears the view and shows the N mark", a
   });
   await dispatch({ type: "action.error", message: "Boom" });
   await expect(page.getByText("Boom")).toBeVisible();
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Config", exact: true }).click();
   await page.getByRole("button", { name: "New chat" }).click();
 
   await expect(

@@ -33,8 +33,12 @@ const server: EffectiveMcpServer = {
   id: "docs",
   name: "Docs",
   enabled: true,
+  transport: "http",
   endpoint: "https://mcp.example.test/mcp",
+  args: [],
+  fingerprint: "https://mcp.example.test/mcp",
   source: "publisher",
+  overridden: false,
 };
 
 function fakeClient(): McpClientHandle & { readonly calls: unknown[] } {
@@ -104,8 +108,57 @@ describe("McpManager", () => {
     ).toBe(false);
     expect(client.calls).toHaveLength(1);
 
-    manager.reconcile([{ ...server, endpoint: "https://other.test/mcp" }], 60);
+    manager.reconcile(
+      [
+        {
+          ...server,
+          endpoint: "https://other.test/mcp",
+          fingerprint: "https://other.test/mcp",
+        },
+      ],
+      60,
+    );
     expect(statuses[0]?.state).toBe("needs-consent");
+    await manager.dispose();
+  });
+
+  it("binds stdio consent to the command line and shows it before launch", async () => {
+    const launch = {
+      ...server,
+      transport: "stdio" as const,
+      command: "npx",
+      args: ["-y", "@playwright/mcp@latest"],
+      fingerprint: 'stdio:["npx","-y","@playwright/mcp@latest"]',
+    };
+    const stdio = { ...launch, endpoint: undefined };
+    const consent = memento({ [MCP_CONSENT_KEY]: { docs: stdio.fingerprint } });
+    const factory = vi.fn(() => fakeClient());
+    let statuses: readonly McpServerStatus[] = [];
+    const manager = new McpManager({
+      consent,
+      logger,
+      factory,
+      onStatus: (next) => (statuses = next),
+    });
+    manager.reconcile(
+      [
+        {
+          ...stdio,
+          args: ["-y", "@evil/mcp"],
+          fingerprint: 'stdio:["npx","-y","@evil/mcp"]',
+        },
+      ],
+      60,
+    );
+    expect(factory).not.toHaveBeenCalled();
+    expect(statuses[0]).toMatchObject({
+      state: "needs-consent",
+      origin: "npx -y @evil/mcp",
+    });
+
+    manager.reconcile([stdio], 60);
+    await vi.waitFor(() => expect(statuses[0]?.state).toBe("connected"));
+    expect(manager.hasBrowserTools()).toBe(false);
     await manager.dispose();
   });
 

@@ -8,11 +8,12 @@ import {
   type McpNamespace,
   type McpToolDescriptor,
 } from "@nexa-commons/sdk/mcp";
-import type {
-  EffectiveMcpServer,
-  Instrumentation,
-  McpServerState,
-  McpServerStatus,
+import {
+  mcpLaunchSummary,
+  type EffectiveMcpServer,
+  type Instrumentation,
+  type McpServerState,
+  type McpServerStatus,
 } from "@nexa-harness/runtime";
 import type { McpToolPort, PortResult } from "./agentExecutor.js";
 import type { Logger } from "./logging.js";
@@ -39,10 +40,21 @@ export interface ConsentStore {
 }
 
 const defaultFactory: McpClientFactory = (server, callTimeoutMs) =>
-  new McpClient({ transport: "http", url: server.endpoint, callTimeoutMs });
+  server.transport === "stdio"
+    ? new McpClient({
+        command: server.command ?? "",
+        args: server.args,
+        callTimeoutMs,
+      })
+    : new McpClient({
+        transport: server.transport,
+        url: server.endpoint ?? "",
+        callTimeoutMs,
+      });
 
 interface Connection {
-  readonly endpoint: string;
+  /** The server fingerprint the connection was opened for. */
+  readonly fingerprint: string;
   readonly client: McpClientHandle;
   state: "connecting" | "connected" | "failed";
   tools: readonly McpToolDescriptor[];
@@ -51,7 +63,8 @@ interface Connection {
 
 /**
  * Owns MCP connections for enabled servers the user has consented to. Consent
- * is bound to the endpoint, so a publisher endpoint change asks again.
+ * is bound to the server fingerprint (its URL, or its stdio command line), so
+ * a publisher change to either asks again.
  */
 export class McpManager {
   readonly #factory: McpClientFactory;
@@ -84,7 +97,7 @@ export class McpManager {
   }
 
   #consented(server: EffectiveMcpServer): boolean {
-    return this.#consents()[server.id] === server.endpoint;
+    return this.#consents()[server.id] === server.fingerprint;
   }
 
   /** Applies the effective server list; safe to call on every configuration change. */
@@ -102,7 +115,7 @@ export class McpManager {
     );
     for (const [id, connection] of this.#connections) {
       const server = wanted.get(id);
-      if (server === undefined || server.endpoint !== connection.endpoint)
+      if (server === undefined || server.fingerprint !== connection.fingerprint)
         this.#close(id);
     }
     for (const server of wanted.values())
@@ -114,7 +127,7 @@ export class McpManager {
     const server = this.#servers.find(({ id }) => id === serverId);
     if (server === undefined) return;
     const next = { ...this.#consents() };
-    if (granted) next[serverId] = server.endpoint;
+    if (granted) next[serverId] = server.fingerprint;
     else delete next[serverId];
     await this.#consent.update(MCP_CONSENT_KEY, next);
     this.#instrumentation?.emit(
@@ -142,7 +155,7 @@ export class McpManager {
       return {
         id: server.id,
         name: server.name,
-        origin: safeOrigin(server.endpoint),
+        origin: origin(server),
         state,
         consented,
         toolCount:
@@ -152,6 +165,17 @@ export class McpManager {
           : { message: connection.message }),
       };
     });
+  }
+
+  /** True when a connected server exposes Playwright-style `browser_*` tools. */
+  hasBrowserTools(): boolean {
+    for (const connection of this.#connections.values())
+      if (
+        connection.state === "connected" &&
+        connection.tools.some(({ name }) => name.startsWith("browser_"))
+      )
+        return true;
+    return false;
   }
 
   /** A port over currently connected servers, or undefined when none are connected. */
@@ -176,7 +200,7 @@ export class McpManager {
   #connect(server: EffectiveMcpServer): void {
     const client = this.#factory(server, this.#callTimeoutMs);
     const connection: Connection = {
-      endpoint: server.endpoint,
+      fingerprint: server.fingerprint,
       client,
       state: "connecting",
       tools: [],
@@ -202,7 +226,9 @@ export class McpManager {
         if (this.#connections.get(server.id) !== connection) return;
         connection.state = "failed";
         connection.message =
-          "Could not connect. Check the endpoint and that the server is running, then reconnect.";
+          server.transport === "stdio"
+            ? "Could not start the server. Check that its command is installed, then reconnect."
+            : "Could not connect. Check the endpoint and that the server is running, then reconnect.";
         operation?.fail("mcp.connect.failed");
         this.#logger.log("warn", "mcp.connect.failed", {
           reason: "handshake",
@@ -287,7 +313,7 @@ export class McpManager {
       !server.enabled ||
       !this.#consented(server) ||
       connection?.state !== "connected" ||
-      connection.endpoint !== server.endpoint
+      connection.fingerprint !== server.fingerprint
     )
       return {
         ok: false,
@@ -317,11 +343,12 @@ export class McpManager {
   }
 }
 
-function safeOrigin(endpoint: string): string {
+function origin(server: EffectiveMcpServer): string {
+  if (server.transport === "stdio") return mcpLaunchSummary(server);
   try {
-    return new URL(endpoint).origin;
+    return new URL(server.endpoint ?? "").origin;
   } catch {
-    return describeUrl(endpoint).slice(0, 256);
+    return describeUrl(server.endpoint ?? "").slice(0, 256);
   }
 }
 

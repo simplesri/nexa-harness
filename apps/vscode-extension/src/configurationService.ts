@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  cp,
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as vscode from "vscode";
@@ -20,6 +29,9 @@ import {
   resolveRecommendedModels,
   publisherConfigSchema,
   userSettingsSchema,
+  type ConfigFileGroup,
+  type ConfigFolders,
+  type ConfigIssue,
   type EffectiveSettings,
   type EffectiveSkill,
   type HarnessPreferenceKey,
@@ -29,15 +41,34 @@ import {
   type RecommendedModels,
   type ReviewView,
   type ResourceSettingGroup,
+  type Theme,
   type UserSettings,
+  type VoiceProviderView,
 } from "@nexa-harness/runtime";
+import {
+  ConfigIssues,
+  MAX_SKILL_BYTES,
+  mergeVoiceProviders,
+  mergeZonePrompts,
+  readZoneMcp,
+  readZonePrompts,
+  readZoneSkills,
+  readZoneVoice,
+  type LoadedPrompts,
+} from "./configFolderLoader.js";
 import { type Logger } from "./logging.js";
 
 export const APP_NAMESPACE = "nexa-harness";
 export const PUBLISHER_BASE_URL =
   "https://flex-coding-agent-config.sriyell.workers.dev/config";
-const USER_ROOT = join(homedir(), ".nexa", "configs", "apps", APP_NAMESPACE);
-const USER_SETTINGS_PATH = join(USER_ROOT, "user", "settings.json");
+const CONFIGS_HOME = join(homedir(), ".nexa", "configs");
+/** The synced publisher tree; replaced wholesale by each sync. */
+export const PUBLISHER_ROOT = join(CONFIGS_HOME, APP_NAMESPACE);
+/** The user zone; same layout as the publisher tree, never touched by sync. */
+export const USER_ROOT = join(CONFIGS_HOME, "user");
+/** Before 0.4.0 both zones lived here, with the user zone nested in `user/`. */
+const LEGACY_ROOT = join(CONFIGS_HOME, "apps", APP_NAMESPACE);
+const USER_SETTINGS_PATH = join(USER_ROOT, "settings.json");
 const PROVIDER_SECRET_PREFIX = "nexa-harness.provider.";
 const DISMISSED_VERSION_KEY = "nexa-harness.dismissedPublisherVersion";
 const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -45,10 +76,10 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   endpointOverrides: {},
 };
 const CONFIG_FILENAME = join("app-config", "app-config.json");
-const PROMPT_FILENAME = join("prompts", "assistant.md");
 const MODELS_FILENAME = join("models", "recommended-models.json");
+const MCP_FILENAME = join("mcp", "mcp.json");
+const VOICE_FILENAME = join("voice", "providers.json");
 const MAX_CONFIG_BYTES = 256 * 1024;
-const MAX_PROMPT_BYTES = 64 * 1024;
 const MAX_MODELS_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 const PUBLISHER_DIAGNOSTIC_CODES = new Set([
@@ -64,7 +95,12 @@ export interface ConfigSnapshot {
   readonly publisher: PublisherConfig;
   readonly settings: EffectiveSettings;
   readonly userSettings: UserSettings;
-  readonly systemPrompt: string;
+  /** Merged prompt sources with bodies; compose per turn with `composeSystemPrompt`. */
+  readonly prompts: LoadedPrompts;
+  readonly folders: ConfigFolders;
+  readonly voice: readonly VoiceProviderView[];
+  /** User (or optional publisher) files skipped because they are invalid. */
+  readonly issues: readonly ConfigIssue[];
   readonly recommendedModels: Readonly<
     Record<string, readonly RecommendedModel[]>
   >;
@@ -81,8 +117,8 @@ export class ConfigurationService {
   readonly #secrets: vscode.SecretStorage;
   readonly #logger: Logger;
   readonly #extensionVersion: string;
-  readonly #configsRoot = USER_ROOT;
-  readonly #versionFile = join(USER_ROOT, "version.txt");
+  readonly #configsRoot = PUBLISHER_ROOT;
+  readonly #versionFile = join(PUBLISHER_ROOT, "version.txt");
   readonly #folderRoot = resolvePublisherFolderRoot(
     PUBLISHER_BASE_URL,
     APP_NAMESPACE,
@@ -104,11 +140,12 @@ export class ConfigurationService {
     return this.#snapshot;
   }
 
-  async initialize(): Promise<{
+  async initialize(options: { readonly force?: boolean } = {}): Promise<{
     readonly snapshot: ConfigSnapshot;
     readonly source: "publisher" | "cached";
     readonly canFetchPublisherScripts: boolean;
   }> {
+    await this.#migrateLegacyLayout();
     this.#logger.log("info", "publisher.sync.started");
     let syncError: unknown;
     let remoteAvailable = false;
@@ -118,6 +155,7 @@ export class ConfigurationService {
         configsRoot: this.#configsRoot,
         versionFile: this.#versionFile,
         folderRoot: this.#folderRoot,
+        ...(options.force === true ? { force: true } : {}),
         logger: {
           log: (level, code) =>
             this.#logger.log(
@@ -223,8 +261,11 @@ export class ConfigurationService {
     enabled: boolean,
   ): Promise<ConfigSnapshot> {
     return this.#updateSettings(({ settings, userSettings }) => {
-      if (!settings[group].some((resource) => resource.id === id))
+      const entry = settings[group].find((resource) => resource.id === id);
+      if (entry === undefined)
         throw new Error("This resource is no longer in the configuration.");
+      if ("kind" in entry && entry.kind === "persona")
+        throw new Error("The persona prompt cannot be turned off.");
       const overrides = userSettings.resourceOverrides;
       return {
         ...userSettings,
@@ -252,14 +293,9 @@ export class ConfigurationService {
 
     try {
       const text = await readContainedFile(
-        this.#configsRoot,
-        [
-          ...(pinned.source === "user" ? ["user"] : []),
-          "skills",
-          pinned.id,
-          "SKILL.md",
-        ],
-        { maxBytes: 24_000 },
+        pinned.source === "user" ? USER_ROOT : this.#configsRoot,
+        ["skills", pinned.id, "SKILL.md"],
+        { maxBytes: MAX_SKILL_BYTES },
       );
       const { body } = parseSkillMetadata(text, `${pinned.id}/SKILL.md`);
       if (body.trim().length === 0) throw new Error("Skill has no guidance.");
@@ -300,6 +336,292 @@ export class ConfigurationService {
         agent: { ...agent, review: { ...agent?.review, view } },
       };
     });
+  }
+
+  /** Remembers the colour theme in the user zone. */
+  async saveTheme(theme: Theme): Promise<ConfigSnapshot> {
+    return this.#updateSettings(({ settings, userSettings }) => {
+      if (settings.appearance.theme === theme) return userSettings;
+      return {
+        ...userSettings,
+        appearance: { ...userSettings.appearance, theme },
+      };
+    });
+  }
+
+  /** Absolute paths of the two configuration zones. */
+  get roots(): { readonly publisher: string; readonly user: string } {
+    return { publisher: this.#configsRoot, user: USER_ROOT };
+  }
+
+  /**
+   * Makes sure the user zone has an editable copy of one configuration entry
+   * and returns its path. A publisher file is copied once; a JSON catalog
+   * gains only the selected entry, so later publisher changes to the other
+   * entries still arrive.
+   */
+  async ensureUserFile(group: ConfigFileGroup, id?: string): Promise<string> {
+    const snapshot = this.#requireSnapshot();
+    switch (group) {
+      case "settings": {
+        if (!(await exists(USER_SETTINGS_PATH)))
+          await atomicWrite(
+            USER_SETTINGS_PATH,
+            `${JSON.stringify(snapshot.userSettings, null, 2)}\n`,
+          );
+        return USER_SETTINGS_PATH;
+      }
+      case "models": {
+        const path = join(USER_ROOT, MODELS_FILENAME);
+        if (!(await exists(path)))
+          await atomicWrite(
+            path,
+            `${JSON.stringify({ schemaVersion: 1, models: [] }, null, 2)}\n`,
+          );
+        return path;
+      }
+      case "prompts": {
+        const promptId = requireId(id);
+        const userFile = snapshot.prompts.files.user[promptId];
+        if (userFile !== undefined) return join(USER_ROOT, "prompts", userFile);
+        const publisherFile = snapshot.prompts.files.publisher[promptId];
+        if (publisherFile === undefined)
+          throw new Error("This prompt is no longer in the configuration.");
+        const target = join(USER_ROOT, "prompts", publisherFile);
+        if (!(await exists(target))) {
+          const text = await readContainedFile(
+            this.#configsRoot,
+            ["prompts", publisherFile],
+            { maxBytes: MAX_CONFIG_BYTES },
+          );
+          await atomicWrite(target, text);
+        }
+        return target;
+      }
+      case "skills": {
+        const skillId = requireId(id);
+        const target = join(USER_ROOT, "skills", skillId, "SKILL.md");
+        if (await exists(target)) return target;
+        const skill = snapshot.settings.skills.find(
+          (entry) => entry.id === skillId,
+        );
+        if (skill === undefined)
+          throw new Error("This skill is no longer in the configuration.");
+        const publisherDir = join(this.#configsRoot, "skills", skillId);
+        if (await exists(join(publisherDir, "SKILL.md"))) {
+          await cp(publisherDir, dirname(target), {
+            recursive: true,
+            force: false,
+            errorOnExist: false,
+            // Never copy a link out of the publisher tree into the user zone.
+            filter: async (source) => !(await isLink(source)),
+          });
+        } else {
+          await atomicWrite(
+            target,
+            `---\nname: ${skill.name}\ndescription: \n---\n\n`,
+          );
+        }
+        return target;
+      }
+      case "mcpServers": {
+        const path = join(USER_ROOT, MCP_FILENAME);
+        if (id === undefined) return this.#ensureJson(path, { servers: [] });
+        const user = snapshot.folders.mcp?.user;
+        if (user?.servers.some((server) => server.id === id) === true)
+          return path;
+        const publisherServer = snapshot.folders.mcp?.publisher?.servers.find(
+          (server) => server.id === id,
+        );
+        const legacy = snapshot.settings.mcpServers.find(
+          (server) => server.id === id,
+        );
+        const entry =
+          publisherServer ??
+          (legacy?.endpoint === undefined
+            ? undefined
+            : {
+                id: legacy.id,
+                name: legacy.name,
+                transport: "http" as const,
+                url: legacy.endpoint,
+                enabledByDefault: legacy.enabled,
+              });
+        if (entry === undefined)
+          throw new Error("This MCP server is no longer in the configuration.");
+        if (user === undefined && (await exists(path)))
+          throw new Error(
+            "Your mcp/mcp.json is invalid. Fix or reset it before adding a server.",
+          );
+        await atomicWrite(
+          path,
+          `${JSON.stringify(
+            { schemaVersion: 1, servers: [...(user?.servers ?? []), entry] },
+            null,
+            2,
+          )}\n`,
+        );
+        return path;
+      }
+      case "voice": {
+        const path = join(USER_ROOT, VOICE_FILENAME);
+        const issues = new ConfigIssues();
+        const user = await readZoneVoice(USER_ROOT, "user", issues);
+        const empty = {
+          schemaVersion: 1,
+          catalogVersion: "user",
+          providers: [],
+        };
+        if (id === undefined) return this.#ensureJson(path, empty);
+        if (user?.providers.some((provider) => provider.id === id) === true)
+          return path;
+        if (user === undefined && (await exists(path)))
+          throw new Error(
+            "Your voice/providers.json is invalid. Fix or reset it before adding a provider.",
+          );
+        const publisher = await readZoneVoice(
+          this.#configsRoot,
+          "publisher",
+          issues,
+        );
+        const entry = publisher?.providers.find(
+          (provider) => provider.id === id,
+        );
+        if (entry === undefined)
+          throw new Error(
+            "This voice provider is no longer in the configuration.",
+          );
+        await atomicWrite(
+          path,
+          `${JSON.stringify(
+            {
+              ...(user ?? empty),
+              providers: [...(user?.providers ?? []), entry],
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return path;
+      }
+    }
+  }
+
+  /**
+   * Removes the user's copy of one entry (and its on/off override) so the
+   * publisher version applies again. Returns the refreshed snapshot.
+   */
+  async resetUserFile(
+    group: ConfigFileGroup,
+    id?: string,
+  ): Promise<ConfigSnapshot> {
+    const snapshot = this.#requireSnapshot();
+    switch (group) {
+      case "settings":
+        await rm(USER_SETTINGS_PATH, { force: true });
+        break;
+      case "models":
+        await rm(join(USER_ROOT, MODELS_FILENAME), { force: true });
+        break;
+      case "prompts": {
+        const file = snapshot.prompts.files.user[requireId(id)];
+        if (file !== undefined)
+          await rm(join(USER_ROOT, "prompts", file), { force: true });
+        break;
+      }
+      case "skills":
+        await rm(join(USER_ROOT, "skills", requireId(id)), {
+          recursive: true,
+          force: true,
+        });
+        break;
+      case "mcpServers": {
+        const path = join(USER_ROOT, MCP_FILENAME);
+        if (id === undefined) {
+          await rm(path, { force: true });
+          break;
+        }
+        const user = snapshot.folders.mcp?.user;
+        if (user === undefined) break;
+        const servers = user.servers.filter((server) => server.id !== id);
+        await (servers.length === 0
+          ? rm(path, { force: true })
+          : atomicWrite(
+              path,
+              `${JSON.stringify({ ...user, servers }, null, 2)}\n`,
+            ));
+        break;
+      }
+      case "voice": {
+        const path = join(USER_ROOT, VOICE_FILENAME);
+        if (id === undefined) {
+          await rm(path, { force: true });
+          break;
+        }
+        const user = await readZoneVoice(USER_ROOT, "user", new ConfigIssues());
+        if (user === undefined) break;
+        const providers = user.providers.filter(
+          (provider) => provider.id !== id,
+        );
+        await (providers.length === 0
+          ? rm(path, { force: true })
+          : atomicWrite(
+              path,
+              `${JSON.stringify({ ...user, providers }, null, 2)}\n`,
+            ));
+        break;
+      }
+    }
+    if (
+      id !== undefined &&
+      (group === "prompts" || group === "skills" || group === "mcpServers")
+    ) {
+      const current = snapshot.userSettings;
+      const overrides = current.resourceOverrides?.[group];
+      const hasOverride =
+        overrides !== undefined && Object.hasOwn(overrides, id);
+      const hasInline =
+        group === "mcpServers"
+          ? current.mcpServers?.some((server) => server.id === id) === true
+          : group === "skills" &&
+            current.skills?.some((skill) => skill.id === id) === true;
+      if (hasOverride || hasInline) {
+        const updated: UserSettings = {
+          ...current,
+          ...(hasOverride
+            ? {
+                resourceOverrides: {
+                  ...current.resourceOverrides,
+                  [group]: Object.fromEntries(
+                    Object.entries(overrides).filter(([key]) => key !== id),
+                  ),
+                },
+              }
+            : {}),
+          ...(group === "mcpServers" && current.mcpServers !== undefined
+            ? {
+                mcpServers: current.mcpServers.filter(
+                  (server) => server.id !== id,
+                ),
+              }
+            : {}),
+          ...(group === "skills" && current.skills !== undefined
+            ? { skills: current.skills.filter((skill) => skill.id !== id) }
+            : {}),
+        };
+        await atomicWrite(
+          USER_SETTINGS_PATH,
+          `${JSON.stringify(userSettingsSchema.parse(updated), null, 2)}\n`,
+        );
+      }
+    }
+    return this.refreshUserSettings();
+  }
+
+  async #ensureJson(path: string, empty: unknown): Promise<string> {
+    if (!(await exists(path)))
+      await atomicWrite(path, `${JSON.stringify(empty, null, 2)}\n`);
+    return path;
   }
 
   async saveSettings(input: {
@@ -445,41 +767,117 @@ export class ConfigurationService {
     );
     const publisher = publisherConfigSchema.parse(publisherRaw);
     const userSettings = await readUserSettings();
-    const settings = resolveEffectiveSettings(publisher, userSettings);
-    const systemPrompt = await readSystemPrompt(this.#configsRoot);
+    const issues = new ConfigIssues();
+    const prompts = mergeZonePrompts(
+      await readZonePrompts(this.#configsRoot, "publisher", issues, true),
+      await readZonePrompts(USER_ROOT, "user", issues, false),
+      issues,
+    );
+    const folders: ConfigFolders = {
+      mcp: {
+        publisher: await readZoneMcp(this.#configsRoot, "publisher", issues),
+        user: await readZoneMcp(USER_ROOT, "user", issues),
+      },
+      skills: {
+        publisher: await readZoneSkills(this.#configsRoot, "publisher", issues),
+        user: await readZoneSkills(USER_ROOT, "user", issues),
+      },
+      prompts: prompts.sources.map(
+        ({ id, order, kind, enabled, source, overridden }) => ({
+          id,
+          order,
+          kind,
+          condition: enabled,
+          source,
+          overridden,
+        }),
+      ),
+    };
+    const settings = resolveEffectiveSettings(publisher, userSettings, folders);
+    const voice = mergeVoiceProviders(
+      await readZoneVoice(this.#configsRoot, "publisher", issues),
+      await readZoneVoice(USER_ROOT, "user", issues),
+    );
     const recommendedModels = resolveRecommendedModels(
       publisher,
       await this.#readModelCatalog(
         join(this.#configsRoot, MODELS_FILENAME),
         "publisher",
+        issues,
       ),
       await this.#readModelCatalog(
-        join(USER_ROOT, "user", MODELS_FILENAME),
+        join(USER_ROOT, MODELS_FILENAME),
         "user",
+        issues,
       ),
     );
+    const found = issues.list();
+    if (found.length > 0)
+      this.#logger.log("warn", "config.files.skipped", { count: found.length });
     return {
       publisher,
       userSettings,
       settings,
-      systemPrompt,
+      prompts,
+      folders,
+      voice,
+      issues: found,
       recommendedModels,
       version,
     };
+  }
+
+  /**
+   * Moves a pre-0.4.0 layout (`configs/apps/nexa-harness` with a nested
+   * `user/`) to the split publisher and user roots. Fill-only: nothing is
+   * deleted, and an existing file in the new location always wins.
+   */
+  async #migrateLegacyLayout(): Promise<void> {
+    if (!(await exists(LEGACY_ROOT))) return;
+    try {
+      const legacyUser = join(LEGACY_ROOT, "user");
+      if (await exists(legacyUser)) {
+        await mkdir(USER_ROOT, { recursive: true });
+        await cp(legacyUser, USER_ROOT, {
+          recursive: true,
+          force: false,
+          errorOnExist: false,
+          filter: async (source) => !(await isLink(source)),
+        });
+      }
+      if (
+        !(await exists(this.#versionFile)) &&
+        (await exists(join(LEGACY_ROOT, "version.txt")))
+      ) {
+        await cp(LEGACY_ROOT, this.#configsRoot, {
+          recursive: true,
+          force: false,
+          errorOnExist: false,
+          filter: async (source) =>
+            source !== legacyUser && !(await isLink(source)),
+        });
+      }
+      this.#logger.log("info", "config.migration.legacy_layout");
+    } catch {
+      this.#logger.log("warn", "config.migration.failed");
+    }
   }
 
   // Model suggestions are optional; an invalid catalog is ignored so chat still starts.
   async #readModelCatalog(
     path: string,
     zone: "publisher" | "user",
+    issues: ConfigIssues,
   ): Promise<RecommendedModels | undefined> {
     try {
       return recommendedModelsSchema.parse(
         await readBoundedJson(path, MAX_CONFIG_BYTES),
       );
     } catch (error) {
-      if (!isMissingFile(error))
+      if (!isMissingFile(error)) {
         this.#logger.log("warn", `models.catalog.invalid.${zone}`);
+        issues.add(zone, MODELS_FILENAME.replaceAll("\\", "/"), error);
+      }
       return undefined;
     }
   }
@@ -495,6 +893,7 @@ export class ConfigurationService {
       const settings = resolveEffectiveSettings(
         snapshot.publisher,
         userSettings,
+        snapshot.folders,
       );
       await atomicWrite(
         USER_SETTINGS_PATH,
@@ -520,7 +919,7 @@ export function publisherFolderRoot(): string {
  * this folder from its separate cache if the configuration sync removes it.
  */
 export function publisherScriptsDir(): string {
-  return join(USER_ROOT, "scripts");
+  return join(PUBLISHER_ROOT, "scripts");
 }
 
 /**
@@ -650,20 +1049,27 @@ async function readUserSettings(): Promise<UserSettings> {
   }
 }
 
-async function readSystemPrompt(configsRoot: string): Promise<string> {
-  const userPromptPath = join(USER_ROOT, "user", PROMPT_FILENAME);
-  const publisherPromptPath = join(configsRoot, PROMPT_FILENAME);
-  for (const path of [userPromptPath, publisherPromptPath]) {
-    try {
-      const prompt = await readBoundedText(path, MAX_PROMPT_BYTES);
-      if (prompt.trim().length > 0) return prompt;
-      throw new Error("Assistant prompt is empty.");
-    } catch (error) {
-      if (isMissingFile(error)) continue;
-      throw error;
-    }
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (isMissingFile(error)) return false;
+    throw error;
   }
-  throw new Error("Publisher assistant prompt is missing.");
+}
+
+async function isLink(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isSymbolicLink();
+  } catch {
+    return true;
+  }
+}
+
+function requireId(id: string | undefined): string {
+  if (id === undefined) throw new Error("Choose an entry to edit.");
+  return id;
 }
 
 async function atomicWrite(path: string, contents: string): Promise<void> {

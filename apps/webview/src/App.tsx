@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
 import {
   PROTOCOL_VERSION,
   AGENT_MODES,
@@ -20,6 +27,7 @@ import {
   PERMISSION_PRESETS,
   PERMISSION_PRESET_DESCRIPTIONS,
   PERMISSION_PRESET_LABELS,
+  themeCustomProperties,
 } from "@nexa-harness/runtime/protocol";
 import {
   AttachmentChips,
@@ -36,7 +44,12 @@ import {
 } from "./ChangesPanel.js";
 import { Diagnostics } from "./Diagnostics.js";
 import { History } from "./History.js";
-import { HarnessSettings, visibleHarnessSections } from "./HarnessSettings.js";
+import {
+  HARNESS_SECTIONS,
+  HarnessSettings,
+  visibleHarnessSections,
+} from "./HarnessSettings.js";
+import { ConfigOverview, useHighContrast } from "./ConfigOverview.js";
 import { MessageContent } from "./MessageContent.js";
 import {
   CopyButton,
@@ -175,6 +188,13 @@ const SCREENS: readonly Screen[] = [
 const SETTING_SECTIONS = {
   model: ["Provider", "Model", "API key", "refresh models", "discovery"],
   endpoint: ["OpenAI-compatible API endpoint", "base URL", "server", "local"],
+  advanced: [
+    "Advanced",
+    "settings.json",
+    "effective configuration",
+    "inspect",
+    "reset",
+  ],
 } as const;
 
 export function App({ initialScreen }: AppProps) {
@@ -397,11 +417,27 @@ export function App({ initialScreen }: AppProps) {
     selectedProvider?.supportsCustomBaseUrl === true &&
     matchesSettingSearch(settingsQuery, SETTING_SECTIONS.endpoint);
   const visibleHarness = visibleHarnessSections(settingsQuery, config);
+  const showModelForm =
+    showModelSection || showEndpoint || visibleNumeric.length > 0;
+  const showAdvanced = matchesSettingSearch(
+    settingsQuery,
+    SETTING_SECTIONS.advanced,
+  );
+  const jumpTargets = [
+    ...(showModelForm ? [{ id: "model", title: "Model" }] : []),
+    ...HARNESS_SECTIONS.filter(({ id }) => visibleHarness.includes(id)),
+    ...(showAdvanced ? [{ id: "advanced", title: "Advanced" }] : []),
+  ];
   const noSettingsMatch =
-    !showModelSection &&
-    !showEndpoint &&
-    visibleNumeric.length === 0 &&
-    visibleHarness.length === 0;
+    !showModelForm && !showAdvanced && visibleHarness.length === 0;
+  const highContrast = useHighContrast();
+  const themeStyle = useMemo(
+    () =>
+      themeCustomProperties(config.appearance?.theme, {
+        highContrast,
+      }) as CSSProperties,
+    [config.appearance?.theme, highContrast],
+  );
 
   function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -461,7 +497,14 @@ export function App({ initialScreen }: AppProps) {
 
   return (
     <ReviewPathsContext.Provider value={pathsInReview}>
-      <main className="app-shell">
+      <main
+        className={
+          Object.keys(themeStyle).length > 0
+            ? "app-shell theme-named"
+            : "app-shell"
+        }
+        style={themeStyle}
+      >
         <header className="toolbar">
           <div className="toolbar-row">
             <div className="brand">
@@ -495,7 +538,7 @@ export function App({ initialScreen }: AppProps) {
               }
               onClick={() => setScreen("settings")}
             >
-              Settings
+              Config
             </button>
             <button
               className={
@@ -547,21 +590,22 @@ export function App({ initialScreen }: AppProps) {
           <section className="settings-panel" aria-labelledby="settings-title">
             <div className="section-heading">
               <div>
-                <p className="eyebrow">Preferences</p>
-                <h1 id="settings-title">Model and chat settings</h1>
+                <p className="eyebrow">Configuration</p>
+                <h1 id="settings-title">Config</h1>
                 <p>
-                  Publisher defaults and your choices are resolved together.
-                  Changes apply to the next turn.
+                  Publisher defaults combined with your own config files; yours
+                  take precedence. Changes apply to the next turn.
                 </p>
               </div>
             </div>
+            <ConfigOverview config={config} />
             <div className="settings-tools">
               <label className="history-search">
-                <span className="sr-only">Search settings</span>
+                <span className="sr-only">Search configuration</span>
                 <input
                   type="search"
-                  aria-label="Search settings"
-                  placeholder="Search settings…"
+                  aria-label="Search configuration"
+                  placeholder="Search configuration…"
                   value={settingsQuery}
                   onChange={(event) =>
                     setSettingsQuery(event.currentTarget.value)
@@ -576,165 +620,203 @@ export function App({ initialScreen }: AppProps) {
                 Open VS Code settings
               </button>
             </div>
-            <form className="settings-form" onSubmit={saveSettings}>
-              {showModelSection && (
-                <>
-                  <label>
-                    Provider
-                    <select
-                      aria-label="Provider"
-                      value={config.providerId ?? ""}
-                      disabled={!config.ready}
-                      onChange={(event) => {
-                        const provider = config.providers.find(
-                          (item) => item.id === event.currentTarget.value,
-                        );
-                        if (provider !== undefined) {
-                          send({
-                            type: "config.select",
-                            providerId: provider.id,
-                            modelId: provider.defaultModel,
-                          });
-                        }
-                      }}
-                    >
-                      {config.providers.map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Model
-                    <select
-                      aria-label="Model"
-                      value={config.modelId ?? ""}
-                      disabled={!config.ready || selectedModels.length === 0}
-                      onChange={(event) => {
-                        if (config.providerId !== undefined) {
-                          send({
-                            type: "config.select",
-                            providerId: config.providerId,
-                            modelId: event.currentTarget.value,
-                          });
-                        }
-                      }}
-                    >
-                      {selectedModels.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.displayName === model.id
-                            ? model.id
-                            : `${model.displayName} (${model.id})`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="inline-actions">
-                    {selectedProvider?.supportsModelDiscovery && (
+            {jumpTargets.length > 1 && (
+              <nav className="config-jump" aria-label="Config sections">
+                {jumpTargets.map((target) => (
+                  <button
+                    key={target.id}
+                    type="button"
+                    className="config-jump-button"
+                    onClick={() =>
+                      document
+                        .getElementById(`config-${target.id}`)
+                        ?.scrollIntoView({ block: "start", behavior: "smooth" })
+                    }
+                  >
+                    {target.title}
+                  </button>
+                ))}
+              </nav>
+            )}
+            {showModelForm && (
+              <form
+                id="config-model"
+                className="settings-form config-card"
+                aria-labelledby="config-model-title"
+                onSubmit={saveSettings}
+              >
+                <h2 id="config-model-title" className="card-title">
+                  Model
+                </h2>
+                {showModelSection && (
+                  <>
+                    <div className="settings-grid">
+                      <label>
+                        Provider
+                        <select
+                          aria-label="Provider"
+                          value={config.providerId ?? ""}
+                          disabled={!config.ready}
+                          onChange={(event) => {
+                            const provider = config.providers.find(
+                              (item) => item.id === event.currentTarget.value,
+                            );
+                            if (provider !== undefined) {
+                              send({
+                                type: "config.select",
+                                providerId: provider.id,
+                                modelId: provider.defaultModel,
+                              });
+                            }
+                          }}
+                        >
+                          {config.providers.map((provider) => (
+                            <option key={provider.id} value={provider.id}>
+                              {provider.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Model
+                        <select
+                          aria-label="Model"
+                          value={config.modelId ?? ""}
+                          disabled={
+                            !config.ready || selectedModels.length === 0
+                          }
+                          onChange={(event) => {
+                            if (config.providerId !== undefined) {
+                              send({
+                                type: "config.select",
+                                providerId: config.providerId,
+                                modelId: event.currentTarget.value,
+                              });
+                            }
+                          }}
+                        >
+                          {selectedModels.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.displayName === model.id
+                                ? model.id
+                                : `${model.displayName} (${model.id})`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <div className="inline-actions">
+                      {selectedProvider?.supportsModelDiscovery && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          disabled={!config.ready}
+                          onClick={() =>
+                            send({
+                              type: "models.refresh",
+                              providerId: selectedProvider.id,
+                            })
+                          }
+                        >
+                          Refresh models
+                        </button>
+                      )}
+                      {selectedProvider?.requiresApiKey && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() =>
+                            send({
+                              type: "provider.key.request",
+                              providerId: selectedProvider.id,
+                            })
+                          }
+                        >
+                          {selectedProvider.hasApiKey
+                            ? "Replace API key"
+                            : "Set API key"}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="secondary-button"
+                        className="text-button"
                         disabled={!config.ready}
                         onClick={() =>
-                          send({
-                            type: "models.refresh",
-                            providerId: selectedProvider.id,
-                          })
+                          send({ type: "config.file.edit", group: "models" })
                         }
                       >
-                        Refresh models
+                        Edit my recommended models
                       </button>
-                    )}
-                    {selectedProvider?.requiresApiKey && (
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() =>
-                          send({
-                            type: "provider.key.request",
-                            providerId: selectedProvider.id,
-                          })
-                        }
-                      >
-                        {selectedProvider.hasApiKey
-                          ? "Replace API key"
-                          : "Set API key"}
-                      </button>
-                    )}
-                    {selectedProvider?.requiresApiKey && (
-                      <span className="field-hint">
-                        {selectedProvider.hasApiKey
-                          ? "API key saved securely"
-                          : "API key not set"}
-                      </span>
-                    )}
+                      {selectedProvider?.requiresApiKey && (
+                        <span className="field-hint">
+                          {selectedProvider.hasApiKey
+                            ? "API key saved securely"
+                            : "API key not set"}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                )}
+                {visibleNumeric.length > 0 && (
+                  <div className="settings-grid">
+                    {visibleNumeric.map((descriptor) => (
+                      <label key={descriptor.key}>
+                        {descriptor.label}
+                        <input
+                          aria-label={descriptor.label}
+                          inputMode={descriptor.integer ? "numeric" : "decimal"}
+                          type="number"
+                          min={descriptor.min}
+                          max={descriptor.max}
+                          step={descriptor.step}
+                          value={numericValues[descriptor.key]}
+                          onChange={(event) =>
+                            numericSetters[descriptor.key](
+                              event.currentTarget.value,
+                            )
+                          }
+                        />
+                        <span className="field-hint">
+                          {descriptor.description} Range{" "}
+                          {descriptor.min.toLocaleString("en-US")}–
+                          {descriptor.max.toLocaleString("en-US")}.
+                        </span>
+                      </label>
+                    ))}
                   </div>
-                </>
-              )}
-              {visibleNumeric.length > 0 && (
-                <div className="settings-grid">
-                  {visibleNumeric.map((descriptor) => (
-                    <label key={descriptor.key}>
-                      {descriptor.label}
-                      <input
-                        aria-label={descriptor.label}
-                        inputMode={descriptor.integer ? "numeric" : "decimal"}
-                        type="number"
-                        min={descriptor.min}
-                        max={descriptor.max}
-                        step={descriptor.step}
-                        value={numericValues[descriptor.key]}
-                        onChange={(event) =>
-                          numericSetters[descriptor.key](
-                            event.currentTarget.value,
-                          )
-                        }
-                      />
-                      <span className="field-hint">
-                        {descriptor.description} Range{" "}
-                        {descriptor.min.toLocaleString("en-US")}–
-                        {descriptor.max.toLocaleString("en-US")}.
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              )}
-              {noSettingsMatch && (
-                <p className="field-hint">No settings match your search.</p>
-              )}
-              {showEndpoint && (
-                <label>
-                  OpenAI-compatible API endpoint
-                  <input
-                    aria-label="OpenAI-compatible API endpoint"
-                    type="url"
-                    placeholder="Leave blank to use the publisher default"
-                    value={endpointOverride}
-                    onChange={(event) =>
-                      setEndpointOverride(event.currentTarget.value)
-                    }
-                  />
+                )}
+                {showEndpoint && (
+                  <label>
+                    OpenAI-compatible API endpoint
+                    <input
+                      aria-label="OpenAI-compatible API endpoint"
+                      type="url"
+                      placeholder="Leave blank to use the publisher default"
+                      value={endpointOverride}
+                      onChange={(event) =>
+                        setEndpointOverride(event.currentTarget.value)
+                      }
+                    />
+                    <span className="field-hint">
+                      Use HTTPS, or HTTP on localhost. API keys are sent to this
+                      endpoint.
+                    </span>
+                  </label>
+                )}
+                <div className="form-footer">
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={!config.ready}
+                  >
+                    Save settings
+                  </button>
                   <span className="field-hint">
-                    Use HTTPS, or HTTP on localhost. API keys are sent to this
-                    endpoint.
+                    Providers come from the publisher configuration.
                   </span>
-                </label>
-              )}
-              <div className="form-footer">
-                <button
-                  className="primary-button"
-                  type="submit"
-                  disabled={!config.ready}
-                >
-                  Save settings
-                </button>
-                <span className="field-hint">
-                  Available options come from the installed provider
-                  configuration.
-                </span>
-              </div>
-            </form>
+                </div>
+              </form>
+            )}
             {config.ready && (
               <HarnessSettings
                 config={config}
@@ -743,27 +825,68 @@ export function App({ initialScreen }: AppProps) {
                 query={settingsQuery}
               />
             )}
-            <details
-              className="inspection"
-              onToggle={(event) => {
-                if (event.currentTarget.open && inspection === undefined)
-                  inspectConfiguration();
-              }}
-            >
-              <summary>Effective configuration (read-only)</summary>
-              <p className="field-hint">
-                The values the runtime will use, including publisher defaults
-                and your overrides. API keys are never shown.
-              </p>
-              <button
-                type="button"
-                className="text-button"
-                onClick={inspectConfiguration}
+            {showAdvanced && (
+              <section
+                id="config-advanced"
+                className="settings-form config-card"
+                aria-labelledby="config-advanced-title"
               >
-                Refresh
-              </button>
-              <pre aria-label="Effective configuration">{inspection}</pre>
-            </details>
+                <h2 id="config-advanced-title" className="card-title">
+                  Advanced
+                </h2>
+                <p className="field-hint">
+                  Your settings.json holds the choices made on this screen.
+                  Editing it directly is optional; invalid files are reported
+                  above and ignored.
+                </p>
+                <div className="inline-actions">
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={!config.ready}
+                    onClick={() =>
+                      send({ type: "config.file.edit", group: "settings" })
+                    }
+                  >
+                    Edit settings.json
+                  </button>
+                  <button
+                    type="button"
+                    className="text-button danger"
+                    disabled={!config.ready}
+                    onClick={() =>
+                      send({ type: "config.file.reset", group: "settings" })
+                    }
+                  >
+                    Reset all my settings…
+                  </button>
+                </div>
+                <details
+                  className="inspection"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open && inspection === undefined)
+                      inspectConfiguration();
+                  }}
+                >
+                  <summary>Effective configuration (read-only)</summary>
+                  <p className="field-hint">
+                    The values the runtime will use, including publisher
+                    defaults and your overrides. API keys are never shown.
+                  </p>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={inspectConfiguration}
+                  >
+                    Refresh
+                  </button>
+                  <pre aria-label="Effective configuration">{inspection}</pre>
+                </details>
+              </section>
+            )}
+            {noSettingsMatch && (
+              <p className="field-hint">Nothing matches your search.</p>
+            )}
           </section>
         ) : screen === "diagnostics" ? (
           <Diagnostics />

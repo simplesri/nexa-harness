@@ -2,7 +2,7 @@
   "name": "@nexa-harness/vscode-extension",
   "displayName": "Nexa Harness",
   "description": "A local-first, LangChain-based coding assistant for Visual Studio Code.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "simplesri",
   "license": "MIT",
   "type": "module",
@@ -313,7 +313,7 @@
   },
   "dependencies": {
     "@nexa-harness/runtime": "workspace:*",
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#c9e7a0cff07bcea513e04539a6e4e698f8f3dd7c",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#c9f99f7e06fbd725274c4e578019660ea5e0b403",
     "pino": "10.4.0"
   },
   "devDependencies": {

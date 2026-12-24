@@ -114,7 +114,7 @@ test.beforeEach(async ({ page }) => {
 test("renders effective resource preferences and sends only a user override", async ({
   page,
 }) => {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Config", exact: true }).click();
   const server = page.getByRole("checkbox", { name: "Example server" });
   const skill = page.getByRole("checkbox", { name: "Review guide" });
   await expect(server).toBeChecked();
@@ -258,13 +258,16 @@ test("searches, pages, opens and reuses history", async ({ page }) => {
 test("filters settings and shows the read-only effective configuration", async ({
   page,
 }) => {
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Config", exact: true }).click();
   await expect(page.getByLabel("Temperature")).toBeVisible();
-  await page.getByRole("searchbox", { name: "Search settings" }).fill("tokens");
+  const search = page.getByRole("searchbox", { name: "Search configuration" });
+  await search.fill("tokens");
   await expect(page.getByLabel("Temperature")).toHaveCount(0);
   await expect(page.getByLabel("Maximum output tokens")).toBeVisible();
   await expect(page.getByLabel("Provider")).toHaveCount(0);
 
+  await search.fill("effective configuration");
+  await expect(page.getByLabel("Maximum output tokens")).toHaveCount(0);
   await page.getByText("Effective configuration (read-only)").click();
   const request = await lastSent(page, "config.inspect");
   await dispatch(page, {
@@ -284,7 +287,7 @@ test("filters settings and shows the read-only effective configuration", async (
 test("lists publisher-recommended models with discovered models", async ({
   page,
 }) => {
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Config", exact: true }).click();
   const model = page.getByRole("combobox", { name: "Model", exact: true });
   await expect(model.locator("option")).toHaveText([
     "DeepSeek V4 Flash (deepseek-v4-flash)",
@@ -302,4 +305,122 @@ test("lists publisher-recommended models with discovered models", async ({
       .getByRole("combobox", { name: "Provider", exact: true })
       .locator("option"),
   ).toHaveText(["DeepSeek", "OpenAI"]);
+});
+
+test("shows config sources, applies a theme and edits files in the user zone", async ({
+  page,
+}) => {
+  await dispatch(page, {
+    type: "config.state",
+    ready: true,
+    providerId: "deepseek",
+    modelId: "deepseek-chat",
+    providers: [
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        defaultModel: "deepseek-chat",
+        requiresApiKey: true,
+        hasApiKey: true,
+        supportsCustomBaseUrl: false,
+        supportsModelDiscovery: true,
+        recommendedModels: [],
+      },
+    ],
+    models: ["deepseek-chat"],
+    resources: {
+      mcpServers: [
+        {
+          id: "playwright",
+          name: "Playwright",
+          source: "publisher",
+          enabled: false,
+          detail: "stdio · npx -y @playwright/mcp@latest",
+        },
+      ],
+      skills: [],
+      prompts: [
+        {
+          id: "persona",
+          name: "Persona",
+          source: "publisher",
+          enabled: true,
+          locked: true,
+        },
+        {
+          id: "working-policy",
+          name: "Working policy",
+          source: "user",
+          overridden: true,
+          enabled: true,
+          detail: "Agent mode",
+        },
+      ],
+    },
+    voice: [
+      {
+        id: "whisper-cli",
+        label: "Whisper",
+        mode: "offline",
+        capabilities: ["stt"],
+        enabled: true,
+        source: "publisher",
+        overridden: false,
+      },
+    ],
+    appearance: { theme: "system" },
+    configInfo: {
+      version: "1.6.0",
+      issues: [
+        { zone: "user", file: "mcp/mcp.json", message: "Invalid JSON." },
+      ],
+    },
+  });
+  await page.getByRole("button", { name: "Config", exact: true }).click();
+  await expect(page.getByText("Publisher configuration 1.6.0")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("mcp/mcp.json");
+
+  await expect(page.getByRole("checkbox", { name: "Persona" })).toBeDisabled();
+  await expect(page.getByText("Yours · replaces publisher")).toBeVisible();
+  await page.getByRole("button", { name: "Reset Working policy" }).click();
+  expect(await lastSent(page, "config.file.reset")).toEqual({
+    type: "config.file.reset",
+    group: "prompts",
+    id: "working-policy",
+  });
+  await page.getByRole("button", { name: "Customize Playwright" }).click();
+  expect(await lastSent(page, "config.file.edit")).toEqual({
+    type: "config.file.edit",
+    group: "mcpServers",
+    id: "playwright",
+  });
+  await expect(page.getByText("npx -y @playwright/mcp@latest")).toBeVisible();
+
+  await page.getByRole("button", { name: "Sync now" }).click();
+  await lastSent(page, "config.sync");
+
+  const shell = page.locator(".app-shell");
+  await page.getByRole("button", { name: /Midnight/u }).click();
+  expect(await lastSent(page, "config.theme.set")).toEqual({
+    type: "config.theme.set",
+    theme: "midnight",
+  });
+  await dispatch(page, {
+    type: "config.state",
+    ready: true,
+    providers: [],
+    models: [],
+    appearance: { theme: "midnight" },
+  });
+  await expect(page.getByRole("button", { name: /Midnight/u })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect
+    .poll(() =>
+      shell.evaluate((element) =>
+        element.style.getPropertyValue("--nexa-theme-accent"),
+      ),
+    )
+    .toBe("#7dd3fc");
 });

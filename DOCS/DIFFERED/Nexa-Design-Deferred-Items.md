@@ -188,6 +188,21 @@ Implement versioned sources and permissions, ingestion/re-index/delete, local le
 | Deployment         | Agent Server/Studio and possible future hosted runtime; validate security, service footprint, data locality and licensing. No Agent Nexus integration is required to release the extension.                                                                                        |
 | Reference patterns | ADK lifecycle/artifacts/memory, DeepSeek Harness component lifecycle, Mastra observation, OpenCode compaction, Strands sessions and Deep Agents Code workflows: implement applicable designed behavior using native LangChain-family boundaries, not wholesale competing runtimes. |
 
+### 6.1 Flex Chat Command Palette parity
+
+Nexa matches Flex Chat's palette for configuration sync, model selection, prompts/skills, MCP, tool permissions, configuration export/import, history clean-up, memory view/forget/clear/export/import and per-file review decisions (see the README's _Command Palette_). These Flex commands remain open because Nexa has no real backing feature yet; they must not be added as inert commands:
+
+| Flex Chat command                                                                           | Status and reason                                                                                                                                   | Proposed phase |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `clearSupervisorData`, `analyzeConversation`, `rescoreSupervisor`, `exportSupervisorReport` | Open: need the observe-only Supervisor in §4.1.                                                                                                     | 9              |
+| `memory.bootstrap.update`, `memory.bootstrap.reset`                                         | Open: Nexa has no memory bootstrap (project summary seeding). Decide whether bootstrap belongs in NexaCommons `memory` first.                       | With §5.2      |
+| `addReviewRoot`                                                                             | Open: change review is single-root; needs the multi-root decision.                                                                                  | Later          |
+| `saveSystemPromptVersion`                                                                   | Open: user prompt files are live and reset restores the publisher copy; versioned prompts belong to §4.3.                                           | 9              |
+| Per-tool policy editor (`manageToolPolicies` in Flex)                                       | Partial: Nexa's command selects permission presets only; a per-tool catalog needs a shared commons policy model.                                    | Later          |
+| `styleReviewWidget`, `focusHunk`, `openStagedDiff`                                          | Not applicable: Nexa uses themes for review styling; hunk focus and staged diffs are review-panel actions, hidden from the palette in Flex as well. | —              |
+
+Flex's Alt+Up/Down review keys were not copied because they clash with VS Code's move-line; Nexa keeps Alt+F5 / Shift+Alt+F5.
+
 ## 7. Follow-up decisions before roadmap revision or implementation
 
 - Specify the metadata-only fields allowed per exporter, whether even identifiers or derived metadata require redaction, and how outbound canary testing will verify every SDK path.

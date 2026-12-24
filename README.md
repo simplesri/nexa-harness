@@ -146,6 +146,24 @@ Permission presets decide whether Agent may write; change review decides whether
 
 F5 checks for review: with **Auto-edit files**, ask Agent to edit two separate places in a file, create a file and delete a scratch file. Verify the Changes tab and badge, undo one change and keep the other, use Alt+F5 and the CodeLens, toggle **Side by side**, then **Undo all** and confirm the created file is gone and the deleted one is back. Edit a changed file yourself and confirm Undo reports a conflict. Close the window with a change pending and confirm the next window offers recovery.
 
+## Command Palette
+
+Press **F1** and type `Nexa:`. Besides the chat, history, diagnostics and review commands described elsewhere, Nexa offers the same palette commands as Flex Chat:
+
+- **Nexa: Select Project Root** — choose the project folder (Flex Chat's "set default folder").
+- **Nexa: Sync Config Files** — check the publisher for newer configuration now and reload the effective configuration. **Nexa: Retry Configuration Sync** retries a failed first download.
+- **Nexa: Open Model Explorer** — pick one of the recommended models (publisher and your `models.json`) for any configured provider; it applies from the next turn. The last entry opens the Config tab for model discovery.
+- **Nexa: System Prompts** and **Nexa: Manage Skills And Instructions** — pick a prompt or skill, then **Edit my copy** (copies it into the user zone), **Turn on/off** (the persona is always on) or, for your own copy, **Reset to publisher** (after confirmation).
+- **Nexa: Open mcp.json** opens your user MCP file; **Nexa: Show MCP Status** lists each server's state, consent, tool count and origin. Edited servers still need **Allow connection** in the Config tab.
+- **Nexa: Manage Tool Permissions** — choose the Agent permission preset (session-only presets apply to this chat; the others become your default). **Nexa: Reset Remembered Tool Approvals** forgets the "Allow for this chat" grants.
+- **Nexa: Inspect Effective Resources** — read-only JSON of the effective configuration, without API keys.
+- **Nexa: Export Configuration** / **Nexa: Import Configuration** — copy your user zone (`settings.json`, `app-config`, `models`, `prompts`, `skills`, `mcp`, `voice`) to another machine. Only text files are included; files that look like they contain credentials are left out of the export and refused on import. Import shows a summary, asks first, replaces only the files in the bundle and never touches the publisher folder.
+- **Nexa: Clean Up History Database** — after confirmation, deletes this project's empty chats (except the open one) and compacts `history.sqlite`.
+- **Nexa: Memory: View / Forget… / Clear Scope… / Export… / Import…** — manage local project and user memory. Export writes a JSON file; import skips secret-looking records and project records when there is no trusted project folder.
+- In the editor during review: **Keep Agent Changes in File** / **Undo Agent Changes in File** decide the whole file at the cursor.
+
+Flex Chat commands Nexa does not have yet are tracked in the [deferred-work inventory](DOCS/DIFFERED/Nexa-Design-Deferred-Items.md): Supervisor commands, memory bootstrap, multi-root review, saved prompt versions and the review-widget style picker.
+
 ## Logging and diagnostics
 
 Logging is a first-class feature. See the [logging design](DOCS/DESIGN/LOGGING/Nexa-Harness-Phase-1-Logging-and-Instrumentation.md).

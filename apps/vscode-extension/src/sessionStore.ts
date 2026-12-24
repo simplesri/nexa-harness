@@ -572,6 +572,41 @@ export class SessionStore {
     };
   }
 
+  /**
+   * Removes chats that never received a message (except `keepSessionId`),
+   * then reclaims free pages. Returns the removed chat count and file sizes.
+   */
+  cleanUp(
+    workspaceId: string,
+    keepSessionId: string | undefined,
+  ): { removedSessions: number; beforeBytes: number; afterBytes: number } {
+    const size = (): number => {
+      const pages = this.#database.prepare("PRAGMA page_count").get()?.[
+        "page_count"
+      ];
+      const pageSize = this.#database.prepare("PRAGMA page_size").get()?.[
+        "page_size"
+      ];
+      return typeof pages === "number" && typeof pageSize === "number"
+        ? pages * pageSize
+        : 0;
+    };
+    const beforeBytes = size();
+    const removedSessions = this.#transaction(() => {
+      const result = this.#database
+        .prepare(
+          `DELETE FROM sessions
+           WHERE workspace_id = ? AND id IS NOT ?
+             AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)`,
+        )
+        .run(workspaceId, keepSessionId ?? null);
+      return Number(result.changes);
+    });
+    if (this.persistent) this.#database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    this.#database.exec("VACUUM");
+    return { removedSessions, beforeBytes, afterBytes: size() };
+  }
+
   close(): void {
     this.#database.close();
   }

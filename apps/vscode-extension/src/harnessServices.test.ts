@@ -227,6 +227,65 @@ describe("MemoryService", () => {
     await reopened.dispose();
   });
 
+  it("round-trips an export into each scope and skips secrets and unavailable scopes", async () => {
+    const source = (await service()).create();
+    await source.remember({
+      content: "Use pnpm for every package command.",
+      scope: "project",
+      category: "convention",
+    });
+    await source.remember({
+      content: "Prefer concise answers.",
+      scope: "user",
+      category: "preference",
+    });
+    const snapshot = await source.exportSnapshot();
+    await source.dispose();
+    const user = snapshot.partitions.find((p) => p.scope === "user");
+    const tampered = {
+      ...snapshot,
+      partitions: [
+        ...snapshot.partitions.filter((p) => p.scope !== "user"),
+        {
+          ...user,
+          records: [
+            ...(user?.records ?? []),
+            {
+              ...user?.records[0],
+              id: "planted",
+              content: "api_key = sk-abcdefghijklmnopqrstuv",
+            },
+          ],
+        },
+      ],
+    };
+
+    const target = (await service()).create();
+    const result = await target.importSnapshot(tampered);
+    expect(result).toMatchObject({ added: 2, skipped: 1 });
+    const records = (await target.list()).records;
+    expect(records.map((record) => record.scope).sort()).toEqual([
+      "project",
+      "user",
+    ]);
+    await target.dispose();
+
+    const { root } = await service();
+    const userOnly = new MemoryService({
+      projectRoot: undefined,
+      userRoot: join(root, "user"),
+      logger,
+    });
+    expect(await userOnly.importSnapshot(snapshot)).toMatchObject({
+      added: 1,
+      skipped: 1,
+    });
+    await expect(userOnly.importSnapshot({ schemaVersion: 9 })).rejects.toThrow(
+      "unsupported version",
+    );
+    await userOnly.dispose();
+  });
+
   it("ranks recall across scopes so one scope cannot crowd out a better match", async () => {
     const { create } = await service();
     const memory = create();

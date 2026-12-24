@@ -9,6 +9,7 @@ import { ChatHost, createChatPanel } from "./chatHost.js";
 import { ConfigurationService } from "./configurationService.js";
 import type { Logger } from "./logging.js";
 import { createObservability, type Observability } from "./observability.js";
+import { registerPaletteCommands } from "./paletteCommands.js";
 import { createProjectScope, resolveProjectRoot } from "./project.js";
 
 let activeHost: ChatHost | undefined;
@@ -238,6 +239,19 @@ function startHost(
   );
   register("nexa.review.next", () => host.reviewNavigate("next"));
   register("nexa.review.previous", () => host.reviewNavigate("previous"));
+  register("nexa.review.keepFile", (path) =>
+    host.reviewDecideFile("keep", path),
+  );
+  register("nexa.review.undoFile", (path) =>
+    host.reviewDecideFile("undo", path),
+  );
+  registerPaletteCommands(register, {
+    host,
+    configuration,
+    logger: logger.child("extension.commands"),
+    openSettings: () => createChatPanel(host, context, "settings"),
+    showExtensionLogs: () => outputs.extension.show(true),
+  });
   register("nexa.retryConfiguration", () => host.initialize());
   register("nexa.setProviderKey", async () => {
     const providers = configuration.snapshot.publisher.providers;

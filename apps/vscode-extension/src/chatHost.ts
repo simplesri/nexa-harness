@@ -60,6 +60,7 @@ import {
   type GrantableOperation,
   type ModelChunk,
   type PermissionPreset,
+  type McpServerStatus,
   type ToolActivity,
   type AgentMode,
   runtimeEventSchema,
@@ -675,6 +676,99 @@ export class ChatHost implements WebviewViewProvider {
 
   async reviewNavigate(direction: "next" | "previous"): Promise<void> {
     await this.#review.navigate(direction);
+  }
+
+  /** Keeps or undoes every pending hunk in one file (an argument path or the active editor). */
+  async reviewDecideFile(
+    decision: "keep" | "undo",
+    path?: unknown,
+  ): Promise<void> {
+    const target =
+      typeof path === "string" ? path : this.#review.hunkAtCursor()?.path;
+    if (target === undefined) {
+      await window.showInformationMessage(
+        "Open a file with pending agent changes to keep or undo them.",
+      );
+      return;
+    }
+    await this.#review.decide(target, undefined, decision);
+  }
+
+  /** "Sync now" from the Command Palette. */
+  syncConfiguration(): Promise<void> {
+    return this.#syncConfiguration();
+  }
+
+  /** Re-sends configuration to every view after a command changed it. */
+  refreshConfigState(): Promise<void> {
+    return this.#publishConfigState();
+  }
+
+  /** The same redacted effective-configuration report as the Config tab's inspector. */
+  async inspectConfigurationText(): Promise<string | undefined> {
+    const result = await this.#inspectConfiguration(randomUUID());
+    return result.type === "config.inspect.result" && result.available
+      ? result.text
+      : undefined;
+  }
+
+  /** Number of tools allowed for the rest of this chat. */
+  get sessionGrantCount(): number {
+    return this.#sessionGrants.size;
+  }
+
+  async resetToolApprovals(): Promise<void> {
+    await this.#resetGrants();
+    this.#toolLogger.log("info", "agent.grants.revoked");
+  }
+
+  /** Drops chats that never got a message (except the open one) and compacts the database. */
+  async cleanUpHistory(): Promise<{
+    readonly persistent: boolean;
+    readonly removedSessions: number;
+    readonly beforeBytes: number;
+    readonly afterBytes: number;
+  }> {
+    await this.#projectChange;
+    const result = this.#store.cleanUp(
+      this.#projectScope.workspaceId,
+      this.#sessionId,
+    );
+    this.#historyLogger.log("info", "history.cleaned", {
+      count: result.removedSessions,
+    });
+    return { persistent: this.#store.persistent, ...result };
+  }
+
+  /** Local memory for Command Palette actions; views are refreshed after changes. */
+  get memory(): MemoryService {
+    return this.#memory;
+  }
+
+  /** Connection state of each configured MCP server (origin only, no credentials). */
+  mcpStatuses(): readonly McpServerStatus[] {
+    return this.#mcp.statuses();
+  }
+
+  /** The active Agent preset and the presets the configuration offers. */
+  permissionChoices(): {
+    readonly current: PermissionPreset;
+    readonly available: readonly PermissionPreset[];
+  } {
+    return {
+      current: this.#permissionPreset,
+      available: this.#configReady
+        ? this.#configuration.snapshot.settings.agent.permissionPresets
+        : PERMISSION_PRESETS,
+    };
+  }
+
+  selectPermissionPreset(preset: PermissionPreset): Promise<void> {
+    return this.#selectPermissionPreset(preset);
+  }
+
+  async memoryChanged(): Promise<void> {
+    await this.#publishMemoryState(true);
   }
 
   #attach(

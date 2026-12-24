@@ -1,11 +1,16 @@
 import {
   FileMemoryProvider,
   looksLikeSecret,
+  MEMORY_FILE_VERSION,
   purgeExpiredMemory,
   rankRecords,
+  sanitizeMemoryRecords,
   type MemoryCategory,
+  type MemoryFileEnvelope,
+  type MemoryImportResult,
   type MemoryProvider,
   type MemoryRecord,
+  type MemorySnapshot,
 } from "@nexa-commons/sdk/memory";
 import {
   MAX_MEMORY_CONTENT_CHARS,
@@ -188,6 +193,68 @@ export class MemoryService {
     return removed;
   }
 
+  /** One portable snapshot of every local scope (records only, no credentials). */
+  async exportSnapshot(): Promise<MemorySnapshot> {
+    await this.purgeExpired();
+    const partitions: MemoryFileEnvelope[] = [];
+    for (const [scope, provider] of this.#providers) {
+      const snapshot = await provider.export();
+      partitions.push(
+        ...snapshot.partitions.filter((envelope) => envelope.scope === scope),
+      );
+    }
+    return {
+      schemaVersion: MEMORY_FILE_VERSION,
+      exportedAt: new Date(this.#now()).toISOString(),
+      partitions,
+    };
+  }
+
+  /**
+   * Merges a snapshot into the matching local scopes. Pinned local records
+   * win; anything that looks like a secret, or targets project memory with
+   * no trusted project, is skipped and counted.
+   */
+  async importSnapshot(value: unknown): Promise<MemoryImportResult> {
+    await this.#init();
+    const snapshot = parseMemorySnapshot(value);
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+    for (const envelope of snapshot.partitions) {
+      const provider = this.#providers.get(envelope.scope);
+      const records = envelope.records.filter(
+        (record) => !looksLikeSecret(record.content),
+      );
+      skipped += envelope.records.length - records.length;
+      if (provider === undefined) {
+        skipped += records.length;
+        continue;
+      }
+      const scopeId = this.#scopeId(envelope.scope);
+      const result = await provider.import({
+        schemaVersion: MEMORY_FILE_VERSION,
+        exportedAt: snapshot.exportedAt,
+        partitions: [
+          {
+            schemaVersion: MEMORY_FILE_VERSION,
+            scope: envelope.scope,
+            ...(scopeId === undefined ? {} : { scopeId }),
+            records: records.map((record) => ({
+              ...record,
+              ...(scopeId === undefined ? {} : { scopeId }),
+            })),
+          },
+        ],
+      });
+      added += result.added;
+      updated += result.updated;
+      skipped += result.skipped;
+    }
+    this.#logger.log("info", "memory.imported", { count: added + updated });
+    return { added, updated, skipped };
+  }
+
   async recall(
     query: string,
     scope: MemoryScope | "all",
@@ -272,6 +339,53 @@ export class MemoryService {
         if (record.id === id) return { provider, record };
     return undefined;
   }
+}
+
+/** Validates an imported snapshot's envelope; records are sanitized by the provider. */
+export function parseMemorySnapshot(value: unknown): MemorySnapshot {
+  if (typeof value !== "object" || value === null)
+    throw new Error("This file is not a Nexa memory export.");
+  const input = value as Record<string, unknown>;
+  if (input.schemaVersion !== MEMORY_FILE_VERSION)
+    throw new Error("This memory export uses an unsupported version.");
+  if (!Array.isArray(input.partitions))
+    throw new Error("This memory export has no partitions.");
+  const partitions: MemoryFileEnvelope[] = [];
+  for (const raw of input.partitions) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const envelope = raw as Record<string, unknown>;
+    if (envelope.scope !== "user" && envelope.scope !== "project") continue;
+    const records = sanitizeMemoryRecords(
+      (Array.isArray(envelope.records) ? envelope.records : []).map(
+        (record: unknown) =>
+          typeof record === "object" && record !== null
+            ? {
+                ...record,
+                scope: envelope.scope,
+                // Project records need a partition id to survive sanitizing; the
+                // importer rebinds them to this project's partition.
+                ...(envelope.scope === "project"
+                  ? { scopeId: PROJECT_SCOPE_ID }
+                  : {}),
+              }
+            : record,
+      ),
+    );
+    partitions.push({
+      schemaVersion: MEMORY_FILE_VERSION,
+      scope: envelope.scope,
+      ...(envelope.scope === "project" ? { scopeId: PROJECT_SCOPE_ID } : {}),
+      records,
+    });
+  }
+  return {
+    schemaVersion: MEMORY_FILE_VERSION,
+    exportedAt:
+      typeof input.exportedAt === "string"
+        ? input.exportedAt.slice(0, 64)
+        : new Date().toISOString(),
+    partitions,
+  };
 }
 
 function view(record: MemoryRecord): MemoryRecordView {

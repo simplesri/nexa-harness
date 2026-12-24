@@ -154,6 +154,86 @@
         "category": "Nexa",
         "icon": "$(arrow-up)",
         "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.keepFile",
+        "title": "Keep Agent Changes in File",
+        "category": "Nexa",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.review.undoFile",
+        "title": "Undo Agent Changes in File",
+        "category": "Nexa",
+        "enablement": "nexa.reviewing"
+      },
+      {
+        "command": "nexa.syncConfig",
+        "title": "Nexa: Sync Config Files"
+      },
+      {
+        "command": "nexa.openModelExplorer",
+        "title": "Nexa: Open Model Explorer"
+      },
+      {
+        "command": "nexa.cleanUpHistory",
+        "title": "Nexa: Clean Up History Database"
+      },
+      {
+        "command": "nexa.resetToolApprovals",
+        "title": "Nexa: Reset Remembered Tool Approvals"
+      },
+      {
+        "command": "nexa.inspectResources",
+        "title": "Nexa: Inspect Effective Resources"
+      },
+      {
+        "command": "nexa.manageResources",
+        "title": "Nexa: Manage Skills And Instructions"
+      },
+      {
+        "command": "nexa.editSystemPrompt",
+        "title": "Nexa: System Prompts"
+      },
+      {
+        "command": "nexa.manageMcpServers",
+        "title": "Nexa: Open mcp.json"
+      },
+      {
+        "command": "nexa.showMcpLog",
+        "title": "Nexa: Show MCP Status"
+      },
+      {
+        "command": "nexa.manageToolPolicies",
+        "title": "Nexa: Manage Tool Permissions"
+      },
+      {
+        "command": "nexa.exportConfiguration",
+        "title": "Nexa: Export Configuration"
+      },
+      {
+        "command": "nexa.importConfiguration",
+        "title": "Nexa: Import Configuration"
+      },
+      {
+        "command": "nexa.memory.view",
+        "title": "Nexa: Memory: View"
+      },
+      {
+        "command": "nexa.memory.forget",
+        "title": "Nexa: Memory: Forget…"
+      },
+      {
+        "command": "nexa.memory.clear",
+        "title": "Nexa: Memory: Clear Scope…"
+      },
+      {
+        "command": "nexa.memory.export",
+        "title": "Nexa: Memory: Export…"
+      },
+      {
+        "command": "nexa.memory.import",
+        "title": "Nexa: Memory: Import…"
       }
     ],
     "keybindings": [
@@ -208,6 +288,14 @@
         },
         {
           "command": "nexa.review.undoHunk",
+          "when": "nexa.reviewing"
+        },
+        {
+          "command": "nexa.review.keepFile",
+          "when": "nexa.reviewing"
+        },
+        {
+          "command": "nexa.review.undoFile",
           "when": "nexa.reviewing"
         }
       ],

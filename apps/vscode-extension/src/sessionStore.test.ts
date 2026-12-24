@@ -301,6 +301,26 @@ describe("SessionStore", () => {
     expect(history.deleteSession("workspace", session.id)).toBe(false);
   });
 
+  it("cleans up only empty chats in its workspace and keeps the open one", async () => {
+    directory = await mkdtemp(join(tmpdir(), "nexa-history-"));
+    const history = new SessionStore(join(directory, "history.sqlite"));
+    store = history;
+    const used = history.createSession("workspace");
+    history.appendMessage(used.id, message("m1", "user", "hello", 1));
+    const open = history.createSession("workspace");
+    const empty = history.createSession("workspace");
+    const elsewhere = history.createSession("other-workspace");
+
+    const result = history.cleanUp("workspace", open.id);
+
+    expect(result.removedSessions).toBe(1);
+    expect(result.afterBytes).toBeGreaterThan(0);
+    expect(history.getSession("workspace", empty.id)).toBeUndefined();
+    expect(history.getSession("workspace", used.id)).toBeDefined();
+    expect(history.getSession("workspace", open.id)).toBeDefined();
+    expect(history.getSession("other-workspace", elsewhere.id)).toBeDefined();
+  });
+
   it("migrates a version 1 database and recovers from a corrupt file", async () => {
     directory = await mkdtemp(join(tmpdir(), "nexa-history-"));
     const path = join(directory, "history.sqlite");

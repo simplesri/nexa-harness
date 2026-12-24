@@ -3,6 +3,7 @@ import {
   buildMcpNamespaces,
   describeUrl,
   searchMcpNamespaces,
+  validateToolArguments,
   type McpCallResult,
   type McpNamespace,
   type McpToolDescriptor,
@@ -347,48 +348,5 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-const JSON_TYPES: Readonly<Record<string, (value: unknown) => boolean>> = {
-  string: (value) => typeof value === "string",
-  number: (value) => typeof value === "number" && Number.isFinite(value),
-  integer: (value) => typeof value === "number" && Number.isInteger(value),
-  boolean: (value) => typeof value === "boolean",
-  object: (value) =>
-    typeof value === "object" && value !== null && !Array.isArray(value),
-  array: (value) => Array.isArray(value),
-  null: (value) => value === null,
-};
-
-/** Checks required properties and top-level types; the server validates the rest. */
-export function validateArguments(
-  schema: Record<string, unknown>,
-  args: Record<string, unknown>,
-): string | undefined {
-  const required = Array.isArray(schema["required"])
-    ? schema["required"].filter(
-        (name): name is string => typeof name === "string",
-      )
-    : [];
-  const missing = required.filter((name) => !Object.hasOwn(args, name));
-  if (missing.length > 0)
-    return `Missing required arguments: ${missing.slice(0, 10).join(", ")}.`;
-  const properties =
-    typeof schema["properties"] === "object" && schema["properties"] !== null
-      ? (schema["properties"] as Record<string, unknown>)
-      : {};
-  for (const [name, value] of Object.entries(args)) {
-    const property = properties[name];
-    if (typeof property !== "object" || property === null) {
-      if (schema["additionalProperties"] === false)
-        return `Unknown argument "${name.slice(0, 64)}".`;
-      continue;
-    }
-    const declared = (property as Record<string, unknown>)["type"];
-    const types = (Array.isArray(declared) ? declared : [declared]).filter(
-      (type): type is string => typeof type === "string",
-    );
-    if (types.length === 0) continue;
-    if (!types.some((type) => JSON_TYPES[type]?.(value) ?? true))
-      return `Argument "${name.slice(0, 64)}" must be ${types.join(" or ")}.`;
-  }
-  return undefined;
-}
+/** Shallow pre-flight argument check; shared with NexaCommons `mcp`. */
+export const validateArguments = validateToolArguments;

@@ -1,7 +1,10 @@
 import {
+  countTextLines,
   diffLines,
   toHunks,
+  wholeFileHunk,
   type FileHunk,
+  type StagedHunk,
 } from "@nexa-commons/sdk/transactions";
 import {
   MAX_REVIEW_HUNK_LINES,
@@ -12,12 +15,15 @@ import {
 } from "@nexa-harness/runtime";
 
 export type ReviewFileKind = "create" | "modify" | "delete";
-export type HunkDecision = "pending" | "kept" | "undone";
-
-export interface StagedHunk {
-  readonly hunk: FileHunk;
-  readonly decision: HunkDecision;
-}
+export {
+  isDecided,
+  pendingHunks,
+  rebaseAfterUndo,
+  type HunkDecision,
+  type StagedHunk,
+} from "@nexa-commons/sdk/transactions";
+/** Reviewer line count; shared with NexaCommons as `countTextLines`. */
+export const countLines = countTextLines;
 
 /**
  * One file the agent has written, awaiting the user's decision. The original
@@ -66,77 +72,14 @@ export function buildHunks(
     const hunks = toHunks(original, staged);
     if (hunks.length > 0 && hunks.length <= MAX_REVIEW_HUNKS) return hunks;
   }
-  return [
-    {
-      id: "h1",
-      beforeStart: 0,
-      beforeEnd: original.length,
-      afterStart: 0,
-      afterEnd: staged.length,
-      beforeText: original,
-      afterText: staged,
-      beforeStartLine: 1,
-      beforeLineCount: countLines(original),
-      afterStartLine: 1,
-      afterLineCount: countLines(staged),
-      additions: countLines(staged),
-      deletions: countLines(original),
-    },
-  ];
-}
-
-export function countLines(text: string): number {
-  if (text === "") return 0;
-  return text.endsWith("\n")
-    ? text.split("\n").length - 1
-    : text.split("\n").length;
+  return [wholeFileHunk(original, staged)];
 }
 
 /**
- * Marks `undone` hunks and shifts later ones by what was reverted, so the next
- * undo in the same file uses offsets that match the file as it now is.
+ * Normalizes a model- or UI-supplied relative path for lookup (Windows paths
+ * are case-insensitive). Distinct from the commons `reviewKey(root, path)`,
+ * which this file does not import.
  */
-export function rebaseAfterUndo(
-  hunks: readonly StagedHunk[],
-  undone: ReadonlySet<string>,
-): StagedHunk[] {
-  const reverted = hunks
-    .filter(
-      (entry) => undone.has(entry.hunk.id) && entry.decision === "pending",
-    )
-    .map((entry) => entry.hunk);
-  return hunks.map((entry) => {
-    if (undone.has(entry.hunk.id) && entry.decision === "pending")
-      return { ...entry, decision: "undone" };
-    let charShift = 0;
-    let lineShift = 0;
-    for (const hunk of reverted) {
-      if (hunk.afterEnd > entry.hunk.afterStart) continue;
-      charShift += hunk.beforeText.length - hunk.afterText.length;
-      lineShift += hunk.beforeLineCount - hunk.afterLineCount;
-    }
-    if (charShift === 0 && lineShift === 0) return entry;
-    return {
-      ...entry,
-      hunk: {
-        ...entry.hunk,
-        afterStart: entry.hunk.afterStart + charShift,
-        afterEnd: entry.hunk.afterEnd + charShift,
-        afterStartLine: entry.hunk.afterStartLine + lineShift,
-      },
-    };
-  });
-}
-
-export function pendingHunks(file: StagedFile): readonly StagedHunk[] {
-  return file.hunks.filter((entry) => entry.decision === "pending");
-}
-
-export function isDecided(file: StagedFile): boolean {
-  return pendingHunks(file).length === 0;
-}
-
-/** Normalizes a model- or UI-supplied relative path for lookup (Windows paths are case-insensitive). */
 export function reviewKey(path: string): string {
   return path
     .trim()

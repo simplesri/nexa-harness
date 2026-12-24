@@ -8,6 +8,10 @@ import {
   resolve,
   sep,
 } from "node:path";
+import {
+  isPathContained as isContained,
+  isSafeWindowsFileName,
+} from "@nexa-commons/sdk/workspace";
 
 export const MAX_WORKSPACE_READ_BYTES = 128 * 1024;
 export const MAX_WORKSPACE_CREATE_BYTES = 1024 * 1024;
@@ -38,8 +42,6 @@ const ALLOWED_EXTENSIONS = new Set([
   ".yaml",
   ".yml",
 ]);
-const WINDOWS_RESERVED_NAME =
-  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
 
 export interface WorkspaceCodeBlock {
   readonly language: string;
@@ -241,20 +243,8 @@ export async function createWorkspaceFile(
 
 export function validateWorkspaceFileName(fileName: string): void {
   if (
-    fileName.length === 0 ||
-    fileName.length > 120 ||
-    fileName === "." ||
-    fileName === ".." ||
+    !isSafeWindowsFileName(fileName) ||
     basename(fileName) !== fileName ||
-    fileName.includes("/") ||
-    fileName.includes("\\") ||
-    /[<>:"|?*]/u.test(fileName) ||
-    [...fileName].some((character) => {
-      const code = character.charCodeAt(0);
-      return code < 32 || code === 127;
-    }) ||
-    /[. ]$/u.test(fileName) ||
-    WINDOWS_RESERVED_NAME.test(fileName) ||
     [".env", ".git", ".nexa", ".vscode"].includes(fileName.toLowerCase())
   ) {
     throw new Error("Enter a safe file name without a folder path.");
@@ -263,14 +253,6 @@ export function validateWorkspaceFileName(fileName: string): void {
     throw new Error(
       "Use a supported text-file extension (for example .md, .ts or .mmd).",
     );
-}
-
-function isContained(root: string, target: string): boolean {
-  const path = relative(root, target);
-  return (
-    path === "" ||
-    (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path))
-  );
 }
 
 function filesystemError(error: unknown, operation: "read" | "create"): Error {

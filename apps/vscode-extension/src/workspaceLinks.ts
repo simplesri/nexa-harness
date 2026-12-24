@@ -1,5 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, resolve } from "node:path";
+import { isPathContained as contains } from "@nexa-commons/sdk/workspace";
 
 export type WorkspaceReferenceResult =
   | { readonly status: "ok"; readonly path: string }
@@ -40,12 +41,4 @@ export async function resolveWorkspaceReference(
     return { status: "not-found" };
   }
   return { status: "ok", path: target };
-}
-
-function contains(root: string, target: string): boolean {
-  const path = relative(root, target);
-  return (
-    path === "" ||
-    (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path))
-  );
 }

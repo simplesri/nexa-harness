@@ -949,7 +949,7 @@ export function App({ initialScreen }: AppProps) {
                       aria-label="Agent permissions"
                       title={PERMISSION_PRESET_DESCRIPTIONS[permission.preset]}
                       className={
-                        permission.preset === "autonomous" ||
+                        permission.preset === "unrestricted" ||
                         permission.preset === "session-unrestricted"
                           ? "permission-select unrestricted"
                           : "permission-select"
@@ -1016,7 +1016,7 @@ export function App({ initialScreen }: AppProps) {
                 )}
               </div>
               {mode === "agent" &&
-                (permission.preset === "autonomous" ||
+                (permission.preset === "unrestricted" ||
                   permission.preset === "session-unrestricted") && (
                   <p className="permission-warning" role="note">
                     {PERMISSION_PRESET_DESCRIPTIONS[permission.preset]} Commands

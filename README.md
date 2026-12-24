@@ -100,12 +100,12 @@ Choose what Agent may do without asking from the permissions dropdown next to th
 | **Ask to run tools** (default) | allow | ask           | ask     | ask      | ask      | ask         | blocked |
 | **Auto-edit files**            | allow | allow         | ask     | ask      | ask      | allow       | blocked |
 | **Unrestricted in session**    | allow | allow         | allow   | allow    | allow    | allow       | blocked |
-| **Fully autonomous**           | allow | allow         | allow   | allow    | allow    | allow       | blocked |
+| **Unrestricted**               | allow | allow         | allow   | allow    | allow    | allow       | blocked |
 
 MCP search and memory recall count as reads. MCP tools are offered only when a server is enabled **and** you allowed its connection in Settings; memory tools only when you turned memory on.
 
-- The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. A preset stored by an earlier version as "Ask before changes" migrates to **Ask to run tools**.
-- Under **Unrestricted in session** and **Fully autonomous**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.
+- The offered presets and the default come from configuration (`agent.permissionPresets` and `agent.defaultPermissionPreset`, default `ask-tools`). Your user configuration can narrow the list but not add presets. Choosing a preset saves it as your user default, except **Unrestricted in session**, which applies only to the current chat and resets on a new or switched chat. Preset names are shared with Flex Chat through NexaCommons (`@nexa-commons/sdk/permissions`). Identifiers stored by earlier versions migrate automatically: "Ask before changes" (`ask`) → **Ask to run tools**, `ask-always` → **Ask every time**, `autonomous` (formerly "Fully autonomous") → **Unrestricted**. This applies to saved defaults and configuration files.
+- Under **Unrestricted in session** and **Unrestricted**, terminal commands run without asking and are **not sandboxed**; the composer shows a warning while either is active.
 - The model can still ask for confirmation of a specific risky action; that always shows an approval (without **Allow for chat**) even when the preset would allow it.
 
 - Each action appears as a card in the reply. A card that needs approval offers **View diff** (native VS Code diff of the exact proposed content, opened in the active editor group even from the sidebar), **Approve**, **Allow for chat** and **Reject**. Nothing runs without a click; cancelling or finishing the turn expires pending approvals. After a file action succeeds, its card offers **Review change** while it is awaiting review.

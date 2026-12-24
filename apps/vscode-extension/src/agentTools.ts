@@ -9,7 +9,12 @@ import {
   stat,
   unlink,
 } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, resolve } from "node:path";
+import {
+  isEnvironmentFile,
+  resolveContainedPath,
+  toRootRelative,
+} from "@nexa-commons/sdk/workspace";
 
 export const MAX_AGENT_READ_BYTES = 256 * 1024;
 export const MAX_AGENT_WRITE_BYTES = 1024 * 1024;
@@ -18,6 +23,18 @@ const MAX_SEARCH_FILES = 5_000;
 const MAX_SEARCH_MATCHES = 100;
 const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const PROTECTED_SEGMENTS = new Set([".git", ".nexa"]);
+const RESOLVE_MESSAGES: Readonly<Record<string, string>> = {
+  "not-relative:lexical": "Use a path relative to the project root.",
+  "escape:lexical": "The path is outside the project.",
+  "protected-segment:lexical":
+    "The path is in a protected folder (.git or .nexa).",
+  "environment-file:lexical":
+    "Environment files are protected because they may contain secrets.",
+  "escape:resolved": "The path resolves outside the project.",
+  "link:resolved": "The path resolves outside the project.",
+  "protected-segment:resolved": "The path resolves into a protected folder.",
+  "missing:resolved": "The path does not exist.",
+};
 const SKIPPED_SEARCH_DIRECTORIES = new Set([
   ".git",
   ".nexa",
@@ -64,19 +81,6 @@ export function contentHash(bytes: Buffer | string): string {
 function lineCount(text: string): number {
   if (text.length === 0) return 0;
   return text.replace(/\r?\n$/u, "").split(/\r?\n/u).length;
-}
-
-function isContained(root: string, target: string): boolean {
-  const path = relative(root, target);
-  return (
-    path === "" ||
-    (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path))
-  );
-}
-
-function isEnvironmentFile(path: string): boolean {
-  const name = path.split(/[\\/]/u).pop()?.toLowerCase() ?? "";
-  return name === ".env" || name.startsWith(".env.");
 }
 
 function errorCode(error: unknown): unknown {
@@ -133,71 +137,23 @@ export class AgentWorkspace {
     reference: string,
     options: { readonly forWrite: boolean },
   ): Promise<ResolvedTarget> {
-    const root = await this.#root();
-    const cleaned = reference.trim().replace(/^\.\/+/u, "");
-    if (
-      cleaned.includes("\0") ||
-      isAbsolute(cleaned) ||
-      /^[a-z]:/iu.test(cleaned)
-    )
-      throw new AgentToolError(
-        "Use a path relative to the project root.",
-        "path-invalid",
-      );
-    const lexical = resolve(root, cleaned.length === 0 ? "." : cleaned);
-    if (!isContained(root, lexical))
-      throw new AgentToolError(
-        "The path is outside the project.",
-        "path-outside",
-      );
-    const segments = relative(root, lexical)
-      .split(sep)
-      .map((segment) => segment.toLowerCase());
-    if (segments.some((segment) => PROTECTED_SEGMENTS.has(segment)))
-      throw new AgentToolError(
-        "The path is in a protected folder (.git or .nexa).",
-        "path-protected",
-      );
-    if (isEnvironmentFile(lexical))
-      throw new AgentToolError(
-        "Environment files are protected because they may contain secrets.",
-        "path-protected",
-      );
-    // Resolve the nearest existing ancestor so junctions and symlinks cannot redirect outside.
-    let existing = lexical;
-    for (;;) {
-      try {
-        const real = await realpath(existing);
-        if (!isContained(root, real))
-          throw new AgentToolError(
-            "The path resolves outside the project.",
-            "path-outside",
-          );
-        if (
-          relative(root, real)
-            .split(sep)
-            .some((segment) => PROTECTED_SEGMENTS.has(segment.toLowerCase()))
-        )
-          throw new AgentToolError(
-            "The path resolves into a protected folder.",
-            "path-protected",
-          );
-        if (existing === lexical) {
-          return { absolute: real, relative: displayPath(root, real) };
-        }
-        break;
-      } catch (error) {
-        if (error instanceof AgentToolError) throw error;
-        if (errorCode(error) !== "ENOENT")
-          throw toolFailure(error, "The path could not be resolved.");
-        const parent = dirname(existing);
-        if (parent === existing) break;
-        existing = parent;
-      }
-    }
-    if (!options.forWrite)
-      throw new AgentToolError("The path does not exist.", "not-found");
-    return { absolute: lexical, relative: displayPath(root, lexical) };
+    const result = await resolveContainedPath(this.#projectRoot, reference, {
+      mustExist: !options.forWrite,
+      protectedSegments: PROTECTED_SEGMENTS,
+      // Junctions and symlinks are followed only while they stay inside the project.
+      linkPolicy: "contained",
+    });
+    if (result.ok)
+      return { absolute: result.absolute, relative: result.relative };
+    if (result.reason === "root-unavailable")
+      throw toolFailure(result.cause, "The project root is unavailable.");
+    if (result.reason === "io")
+      throw toolFailure(result.cause, "The path could not be resolved.");
+    throw new AgentToolError(
+      RESOLVE_MESSAGES[`${result.reason}:${result.stage}`] ??
+        "The path could not be resolved.",
+      result.code === "path-link" ? "path-outside" : result.code,
+    );
   }
 
   async readFile(
@@ -291,7 +247,7 @@ export class AgentWorkspace {
         for (let index = 0; index < lines.length; index += 1) {
           if (lines[index]!.includes(query)) {
             matches.push(
-              `${displayPath(root, path)}:${index + 1}: ${lines[index]!.trim().slice(0, 240)}`,
+              `${toRootRelative(root, path)}:${index + 1}: ${lines[index]!.trim().slice(0, 240)}`,
             );
             if (matches.length >= MAX_SEARCH_MATCHES) break;
           }
@@ -525,9 +481,4 @@ async function exists(path: string): Promise<boolean> {
     if (errorCode(error) === "ENOENT") return false;
     throw toolFailure(error, "The path could not be checked.");
   }
-}
-
-function displayPath(root: string, path: string): string {
-  const value = relative(root, path).split(sep).join("/");
-  return value.length === 0 ? "." : value;
 }

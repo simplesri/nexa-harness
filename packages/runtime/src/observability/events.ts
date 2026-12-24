@@ -1,44 +1,38 @@
+import {
+  UUID_PATTERN,
+  collectorHealthSchema,
+  defineEventCatalog,
+  uuidSchema,
+  type AcceptedExecutionEvent,
+  type EventRegistration as CatalogEventRegistration,
+  type ExecutionEventEnvelope,
+  type OperationKind,
+  type OperationPhase,
+  type EventCategory,
+} from "@nexa-commons/sdk/execution-events";
 import { z } from "zod";
 import { DIAGNOSTIC_CODE_PATTERN, MODULE_PATTERN } from "./levels.js";
 
+// The envelope, collector, projection and instrumentation are shared with
+// other harnesses through @nexa-commons/sdk/execution-events; this module
+// owns only Nexa Harness's catalog (families, events, payload allowlist) and
+// keeps the names the extension and webview already import.
+export {
+  EVENT_CATEGORIES,
+  OPERATION_KINDS,
+  OPERATION_PHASES,
+  UUID_PATTERN,
+  collectorHealthSchema,
+  uuidSchema,
+  type CollectorHealth,
+  type EventCategory,
+  type EventPayloadValue,
+  type OperationKind,
+  type OperationPhase,
+} from "@nexa-commons/sdk/execution-events";
+
 export const EVENT_SCHEMA_VERSION = 1;
 export const MAX_EVENT_BYTES = 16_384;
-
-export const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
-const SAFE_STRING_PATTERN = /^[A-Za-z0-9 ._:/@+-]{0,128}$/u;
-
-export const uuidSchema = z.string().regex(UUID_PATTERN);
-
-export const OPERATION_KINDS = [
-  "run",
-  "agent",
-  "context",
-  "llm",
-  "tool",
-  "storage",
-  "extension",
-  "webview",
-] as const;
-export type OperationKind = (typeof OPERATION_KINDS)[number];
-
-export const EVENT_CATEGORIES = [
-  "lifecycle",
-  "decision",
-  "dependency",
-  "resource",
-  "approval",
-  "diagnostic-summary",
-  "system",
-] as const;
-export type EventCategory = (typeof EVENT_CATEGORIES)[number];
-
-export const OPERATION_PHASES = [
-  "started",
-  "completed",
-  "failed",
-  "cancelled",
-] as const;
-export type OperationPhase = (typeof OPERATION_PHASES)[number];
 
 /** Timed operation families; each emits `<family>.<phase>`. */
 export const OPERATION_FAMILIES = {
@@ -57,12 +51,8 @@ export const OPERATION_FAMILIES = {
 } as const satisfies Record<string, OperationKind>;
 export type OperationFamily = keyof typeof OPERATION_FAMILIES;
 
+/** Harness standalone events; the commons core events are added by the catalog. */
 const STANDALONE_EVENTS = {
-  "operation.progress": "lifecycle",
-  "operation.waiting": "lifecycle",
-  "operation.resumed": "lifecycle",
-  "operation.skipped": "lifecycle",
-  "operation.linked": "dependency",
   "model.selected": "decision",
   "approval.requested": "approval",
   "approval.decided": "approval",
@@ -73,43 +63,9 @@ const STANDALONE_EVENTS = {
   "webview.connected": "system",
   "webview.disconnected": "system",
   "webview.message.rejected": "system",
-  "observability.gap": "system",
   "observability.sink.degraded": "system",
   "observability.sink.recovered": "system",
 } as const satisfies Record<string, EventCategory>;
-
-export type StandaloneEventType = keyof typeof STANDALONE_EVENTS;
-export type OperationEventType = `${OperationFamily}.${OperationPhase}`;
-export type RegisteredEventType = StandaloneEventType | OperationEventType;
-
-export interface EventRegistration {
-  readonly category: EventCategory;
-  readonly family?: OperationFamily;
-  readonly phase?: OperationPhase;
-}
-
-export const EVENT_REGISTRY: Readonly<Record<string, EventRegistration>> =
-  Object.freeze({
-    ...Object.fromEntries(
-      (Object.keys(OPERATION_FAMILIES) as OperationFamily[]).flatMap((family) =>
-        OPERATION_PHASES.map((phase): [string, EventRegistration] => [
-          `${family}.${phase}`,
-          { category: "lifecycle", family, phase },
-        ]),
-      ),
-    ),
-    ...Object.fromEntries(
-      Object.entries(STANDALONE_EVENTS).map(
-        ([type, category]): [string, EventRegistration] => [type, { category }],
-      ),
-    ),
-  });
-
-export function isRegisteredEventType(
-  type: string,
-): type is RegisteredEventType {
-  return Object.hasOwn(EVENT_REGISTRY, type);
-}
 
 /** Only these payload keys can leave a producer; values must be scalar. */
 export const EVENT_PAYLOAD_KEYS = [
@@ -152,50 +108,35 @@ export const EVENT_PAYLOAD_KEYS = [
 ] as const;
 export type EventPayloadKey = (typeof EVENT_PAYLOAD_KEYS)[number];
 
-const payloadValueSchema = z.union([
-  z.string().regex(SAFE_STRING_PATTERN),
-  z.number().finite(),
-  z.boolean(),
-  z.null(),
-]);
-export type EventPayloadValue = z.infer<typeof payloadValueSchema>;
-export const eventPayloadSchema = z.partialRecord(
-  z.enum(EVENT_PAYLOAD_KEYS),
-  payloadValueSchema,
-);
+export const EVENT_CATALOG = defineEventCatalog({
+  operationFamilies: OPERATION_FAMILIES,
+  standaloneEvents: STANDALONE_EVENTS,
+  payloadKeys: EVENT_PAYLOAD_KEYS,
+  sourcePattern: MODULE_PATTERN,
+  typePattern: DIAGNOSTIC_CODE_PATTERN,
+  maxEventBytes: MAX_EVENT_BYTES,
+});
+
+export type StandaloneEventType = keyof typeof EVENT_CATALOG.standaloneEvents;
+export type OperationEventType = `${OperationFamily}.${OperationPhase}`;
+export type RegisteredEventType = StandaloneEventType | OperationEventType;
+export type EventRegistration = CatalogEventRegistration<OperationFamily>;
+
+export const EVENT_REGISTRY: Readonly<Record<string, EventRegistration>> =
+  EVENT_CATALOG.registry;
+
+export function isRegisteredEventType(
+  type: string,
+): type is RegisteredEventType {
+  return EVENT_CATALOG.isRegistered(type);
+}
+
+export const eventPayloadSchema = EVENT_CATALOG.payloadSchema;
 export type EventPayload = z.infer<typeof eventPayloadSchema>;
-
-export const eventEnvelopeSchema = z
-  .object({
-    schemaVersion: z.literal(EVENT_SCHEMA_VERSION),
-    eventId: uuidSchema,
-    type: z.string().regex(DIAGNOSTIC_CODE_PATTERN),
-    category: z.enum(EVENT_CATEGORIES),
-    timestamp: z.string().datetime(),
-    producerId: uuidSchema,
-    producerSequence: z.number().int().positive(),
-    source: z.string().regex(MODULE_PATTERN),
-    hostSessionId: uuidSchema,
-    sessionId: uuidSchema.optional(),
-    runId: uuidSchema.optional(),
-    operationId: uuidSchema.optional(),
-    parentOperationId: uuidSchema.optional(),
-    operationKind: z.enum(OPERATION_KINDS).optional(),
-    operationName: z.string().regex(SAFE_STRING_PATTERN).min(1).optional(),
-    attempt: z.number().int().min(1).max(100).optional(),
-    payload: eventPayloadSchema,
-  })
-  .strict();
-export type EventEnvelope = z.infer<typeof eventEnvelopeSchema>;
-
-export const acceptedEventSchema = eventEnvelopeSchema
-  .extend({
-    streamId: uuidSchema,
-    sequence: z.number().int().positive(),
-    receivedAt: z.string().datetime(),
-  })
-  .strict();
-export type AcceptedEvent = z.infer<typeof acceptedEventSchema>;
+export const eventEnvelopeSchema = EVENT_CATALOG.envelopeSchema;
+export type EventEnvelope = ExecutionEventEnvelope<EventPayloadKey>;
+export const acceptedEventSchema = EVENT_CATALOG.acceptedSchema;
+export type AcceptedEvent = AcceptedExecutionEvent<EventPayloadKey>;
 
 const counter = z.number().int().nonnegative();
 export const sinkHealthSchema = z
@@ -209,21 +150,6 @@ export const sinkHealthSchema = z
   })
   .strict();
 export type SinkHealth = z.infer<typeof sinkHealthSchema>;
-
-export const collectorHealthSchema = z
-  .object({
-    streamId: uuidSchema,
-    accepted: counter,
-    duplicates: counter,
-    conflicts: counter,
-    rejected: counter,
-    gaps: counter,
-    earliestSequence: counter,
-    latestSequence: counter,
-    subscribers: counter,
-  })
-  .strict();
-export type CollectorHealth = z.infer<typeof collectorHealthSchema>;
 
 export const observabilityHealthSchema = z
   .object({

@@ -1,5 +1,8 @@
 import {
   FileMemoryProvider,
+  looksLikeSecret,
+  purgeExpiredMemory,
+  rankRecords,
   type MemoryCategory,
   type MemoryProvider,
   type MemoryRecord,
@@ -14,23 +17,13 @@ import {
 import type { MemoryToolPort, PortResult } from "./agentExecutor.js";
 import type { Logger } from "./logging.js";
 
-const DAY_MS = 86_400_000;
+/** Token budget for recalled memory text across every scope in one recall. */
+const RECALL_CONTEXT_TOKENS = 2_000;
 /** The project provider is rooted per project, so one fixed partition suffices. */
 const PROJECT_SCOPE_ID = "workspace";
 
-/** Rejects content that looks like a credential; memory must never hold secrets. */
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/u,
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/u,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/u,
-  /\bAKIA[0-9A-Z]{16}\b/u,
-  /\bxox[abpr]-[A-Za-z0-9-]{10,}/u,
-  /\b(?:api[_-]?key|secret|password|passwd|token)\s*[:=]\s*\S{6,}/iu,
-];
-
-export function looksLikeSecret(content: string): boolean {
-  return SECRET_PATTERNS.some((pattern) => pattern.test(content));
-}
+/** Rejects content that looks like a credential; shared with NexaCommons. */
+export { looksLikeSecret };
 
 export interface MemoryServiceOptions {
   /** `<project>\.nexa\data\memory`; absent with no trusted project. */
@@ -99,15 +92,14 @@ export class MemoryService {
   /** Deletes unpinned records older than the retention period. */
   async purgeExpired(): Promise<number> {
     await this.#init();
-    const cutoff = this.#now() - this.#retentionDays * DAY_MS;
     let removed = 0;
     for (const [scope, provider] of this.#providers) {
-      for (const record of await provider.list(scope, this.#scopeId(scope))) {
-        const updated = Date.parse(record.updatedAt);
-        if (!record.pinned && Number.isFinite(updated) && updated < cutoff)
-          if (await provider.delete(record.id)) removed += 1;
-      }
-      await provider.flush();
+      const scopeId = this.#scopeId(scope);
+      removed += await purgeExpiredMemory(provider, scope, {
+        retentionDays: this.#retentionDays,
+        now: this.#now(),
+        ...(scopeId === undefined ? {} : { scopeId }),
+      });
     }
     if (removed > 0)
       this.#logger.log("info", "memory.retention.purged", { count: removed });
@@ -202,18 +194,21 @@ export class MemoryService {
     maxResults: number,
   ): Promise<readonly MemoryRecord[]> {
     await this.purgeExpired();
-    const results: MemoryRecord[] = [];
+    const budget = { maxResults, maxContextTokens: RECALL_CONTEXT_TOKENS };
+    const candidates: MemoryRecord[] = [];
     for (const [providerScope, provider] of this.#providers) {
       if (scope !== "all" && scope !== providerScope) continue;
       const found = await provider.search(
         query,
         providerScope,
         this.#scopeId(providerScope),
-        { maxResults, maxContextTokens: 2_000 },
+        budget,
       );
-      results.push(...found.records);
+      candidates.push(...found.records);
     }
-    return results.slice(0, maxResults);
+    // Each provider ranks only its own scope; rank the union so one scope
+    // cannot crowd out a better match from the other, under one shared budget.
+    return rankRecords(query, candidates, budget).records;
   }
 
   /** The agent-facing port; recall results cite each record. */

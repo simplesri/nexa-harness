@@ -1,16 +1,19 @@
 import {
   decidePermission,
+  effectivePermissionPolicy,
   isGrantableOperation,
   MAX_TOOL_TARGET_CHARS,
-  stricterPreset,
+  permissionPolicy,
   type AgentToolExecutor,
   type AgentToolOutcome,
   type GrantableOperation,
   type Instrumentation,
   type PermissionDecision,
+  type PermissionPolicy,
   type PermissionPreset,
   type ToolActivity,
   type ToolActivityStatus,
+  type ToolOperation,
   type ValidatedToolCall,
 } from "@nexa-harness/runtime";
 import type { ApprovalBroker } from "./approvals.js";
@@ -133,7 +136,7 @@ export class AgentToolHost implements AgentToolExecutor {
     const target = targetOf(call);
     const confirmRequested = call.args["confirm"] === true;
     const decision = decidePermission(
-      this.#effectivePreset(),
+      this.#effectivePolicy(),
       call.operation,
       this.#ports.permissions.grants,
       confirmRequested,
@@ -187,7 +190,7 @@ export class AgentToolHost implements AgentToolExecutor {
         "deny",
         {
           status: "denied",
-          content: `The "${this.#effectivePreset()}" permission preset does not allow ${call.operation} operations.`,
+          content: `The "${this.#denyingPreset(call.operation)}" permission preset does not allow ${call.operation} operations.`,
         },
         "Blocked by the current permission preset.",
       );
@@ -374,11 +377,18 @@ export class AgentToolHost implements AgentToolExecutor {
     }
   }
 
-  #effectivePreset(): PermissionPreset {
-    return stricterPreset(
+  #effectivePolicy(): PermissionPolicy {
+    return effectivePermissionPolicy(
       this.#ports.permissions.preset(),
       this.#ports.turnPreset,
     );
+  }
+
+  #denyingPreset(operation: ToolOperation): PermissionPreset {
+    const live = this.#ports.permissions.preset();
+    return permissionPolicy(live)[operation] === "deny"
+      ? live
+      : this.#ports.turnPreset;
   }
 
   async #approve(

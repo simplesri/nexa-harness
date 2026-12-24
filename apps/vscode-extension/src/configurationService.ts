@@ -1,23 +1,17 @@
 import { randomUUID } from "node:crypto";
-import {
-  mkdir,
-  open,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import * as vscode from "vscode";
 import {
   fetchPublisherFolderManifest,
   resolvePublisherFolderRoot,
   versionFolderSync,
 } from "@nexa-commons/sdk/config";
-import { parseSkillMetadata } from "@nexa-commons/sdk/resources";
+import {
+  parseSkillMetadata,
+  readContainedFile,
+} from "@nexa-commons/sdk/resources";
 import {
   applyHarnessPreference,
   providerDefaultBaseUrl,
@@ -256,52 +250,22 @@ export class ConfigurationService {
     if (!pinned.enabled || !active())
       throw new Error("This skill is no longer enabled.");
 
-    const zone =
-      pinned.source === "user"
-        ? join(this.#configsRoot, "user")
-        : this.#configsRoot;
-    const requested = join(zone, "skills", pinned.id, "SKILL.md");
     try {
-      const root = await realpath(this.#configsRoot);
-      const expected = join(
-        root,
-        ...(pinned.source === "user" ? ["user"] : []),
-        "skills",
-        pinned.id,
-        "SKILL.md",
+      const text = await readContainedFile(
+        this.#configsRoot,
+        [
+          ...(pinned.source === "user" ? ["user"] : []),
+          "skills",
+          pinned.id,
+          "SKILL.md",
+        ],
+        { maxBytes: 24_000 },
       );
-      const target = await realpath(requested);
-      if (relative(expected, target) !== "")
-        throw new Error("Skill path was redirected.");
-      const file = await open(target, "r");
-      try {
-        const info = await file.stat();
-        const verified = await realpath(requested);
-        const current = await stat(verified);
-        if (
-          relative(expected, verified) !== "" ||
-          info.dev !== current.dev ||
-          info.ino !== current.ino
-        )
-          throw new Error("Skill path changed while opening.");
-        const maxBytes = 24_000;
-        if (!info.isFile() || info.size === 0 || info.size > maxBytes)
-          throw new Error("Invalid skill file.");
-        const bytes = Buffer.alloc(maxBytes + 1);
-        const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-        if (bytesRead > maxBytes || bytesRead !== info.size)
-          throw new Error("Skill changed while being read.");
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(
-          bytes.subarray(0, bytesRead),
-        );
-        const { body } = parseSkillMetadata(text, `${pinned.id}/SKILL.md`);
-        if (body.trim().length === 0) throw new Error("Skill has no guidance.");
-        signal.throwIfAborted();
-        if (!active()) throw new Error("This skill is no longer enabled.");
-        return body;
-      } finally {
-        await file.close();
-      }
+      const { body } = parseSkillMetadata(text, `${pinned.id}/SKILL.md`);
+      if (body.trim().length === 0) throw new Error("Skill has no guidance.");
+      signal.throwIfAborted();
+      if (!active()) throw new Error("This skill is no longer enabled.");
+      return body;
     } catch (error) {
       if (signal.aborted) signal.throwIfAborted();
       this.#logger.log("warn", "skills.read.failed", { reason: pinned.source });

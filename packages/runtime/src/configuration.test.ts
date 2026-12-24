@@ -6,6 +6,7 @@ import {
   resolveAttachmentSettings,
   resolveEffectiveSettings,
   resolveRecommendedModels,
+  userSettingsSchema,
 } from "./configuration.js";
 
 const publisher = {
@@ -279,14 +280,34 @@ describe("agent and attachment settings", () => {
     const narrowed = resolveAgentSettings(
       { permissionPresets: ["read-only", "ask-tools"] },
       {
-        permissionPresets: ["ask-tools", "autonomous"],
-        defaultPermissionPreset: "autonomous",
+        permissionPresets: ["ask-tools", "unrestricted"],
+        defaultPermissionPreset: "unrestricted",
       },
     );
     expect(narrowed).toMatchObject({
       defaultPermissionPreset: "ask-tools",
       permissionPresets: ["ask-tools"],
     });
+  });
+
+  it("reads presets saved before the unified vocabulary", () => {
+    const parsed = userSettingsSchema.parse({
+      schemaVersion: 1,
+      agent: {
+        defaultPermissionPreset: "autonomous",
+        permissionPresets: ["ask-always", "autonomous"],
+      },
+    });
+    expect(parsed.agent).toMatchObject({
+      defaultPermissionPreset: "unrestricted",
+      permissionPresets: ["ask-everything", "unrestricted"],
+    });
+    expect(
+      userSettingsSchema.safeParse({
+        schemaVersion: 1,
+        agent: { defaultPermissionPreset: "workspace-safe" },
+      }).success,
+    ).toBe(false);
   });
 
   it("holds changes for inline review by default; the user zone overrides the publisher", () => {

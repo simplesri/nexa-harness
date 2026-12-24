@@ -14,8 +14,8 @@ import type {
 import { ResourceGovernor } from "./budget.js";
 import {
   decidePermission,
+  effectivePermissionPolicy,
   migratePermissionPreset,
-  stricterPreset,
   type GrantableOperation,
 } from "./permissions.js";
 
@@ -262,7 +262,7 @@ describe("decidePermission", () => {
     );
     expect(decidePermission("auto-edit", "mcp", none)).toBe("ask");
     expect(decidePermission("auto-edit", "memory", none)).toBe("allow");
-    expect(decidePermission("autonomous", "mcp", none)).toBe("allow");
+    expect(decidePermission("unrestricted", "mcp", none)).toBe("allow");
   });
 
   it("applies each preset and lets chat grants relax only ask", () => {
@@ -271,8 +271,8 @@ describe("decidePermission", () => {
     expect(decidePermission("read-only", "modify", new Set(["modify"]))).toBe(
       "deny",
     );
-    expect(decidePermission("ask-always", "read", none)).toBe("ask");
-    expect(decidePermission("ask-always", "read", new Set(["read"]))).toBe(
+    expect(decidePermission("ask-everything", "read", none)).toBe("ask");
+    expect(decidePermission("ask-everything", "read", new Set(["read"]))).toBe(
       "allow",
     );
     expect(decidePermission("ask-tools", "read", none)).toBe("allow");
@@ -288,7 +288,7 @@ describe("decidePermission", () => {
     expect(decidePermission("ask-tools", "script", new Set(["script"]))).toBe(
       "allow",
     );
-    for (const preset of ["session-unrestricted", "autonomous"] as const) {
+    for (const preset of ["session-unrestricted", "unrestricted"] as const) {
       expect(decidePermission(preset, "delete", none)).toBe("allow");
       expect(decidePermission(preset, "terminal", none)).toBe("allow");
       expect(decidePermission(preset, "script", none)).toBe("allow");
@@ -298,16 +298,31 @@ describe("decidePermission", () => {
 
   it("asks when the model requests confirmation, even when already allowed", () => {
     const granted = new Set<GrantableOperation>(["delete"]);
-    expect(decidePermission("autonomous", "delete", granted, true)).toBe("ask");
+    expect(decidePermission("unrestricted", "delete", granted, true)).toBe(
+      "ask",
+    );
     expect(decidePermission("ask-tools", "delete", granted, true)).toBe("ask");
     expect(decidePermission("read-only", "delete", granted, true)).toBe("deny");
   });
 
-  it("orders presets by strictness and migrates the legacy ask preset", () => {
-    expect(stricterPreset("autonomous", "ask-tools")).toBe("ask-tools");
-    expect(stricterPreset("read-only", "ask-always")).toBe("read-only");
+  it("combines presets cell by cell and migrates legacy identifiers", () => {
+    const none = new Set<GrantableOperation>();
+    const combined = effectivePermissionPolicy("read-only", "ask-everything");
+    expect(decidePermission(combined, "read", none)).toBe("ask");
+    expect(decidePermission(combined, "modify", new Set(["modify"]))).toBe(
+      "deny",
+    );
+    expect(
+      decidePermission(
+        effectivePermissionPolicy("unrestricted", "ask-tools"),
+        "terminal",
+        none,
+      ),
+    ).toBe("ask");
     expect(migratePermissionPreset("ask")).toBe("ask-tools");
-    expect(migratePermissionPreset("autonomous")).toBe("autonomous");
+    expect(migratePermissionPreset("ask-always")).toBe("ask-everything");
+    expect(migratePermissionPreset("autonomous")).toBe("unrestricted");
+    expect(migratePermissionPreset("workspace-safe")).toBeUndefined();
     expect(migratePermissionPreset("bogus")).toBeUndefined();
   });
 });

@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
-import {
-  appendFile,
-  lstat,
-  mkdir,
-  readdir,
-  realpath,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import pino from "pino";
+import {
+  prepareContainedDirectory,
+  pruneSegmentLogFiles,
+  segmentLogFileName,
+  segmentLogFilePattern,
+} from "@nexa-commons/sdk/observability";
 import {
   DEFAULT_LOGGING_CONFIG,
   DIAGNOSTIC_CODE_PATTERN,
@@ -69,8 +67,8 @@ export interface LoggingServiceOptions {
 const MIB = 1024 * 1024;
 const FILE_RETRY_MS = 30_000;
 const SINKS = ["file", "database", "console", "output"] as const;
-const LOG_FILE_PATTERN =
-  /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d{3})?Z-nexa-[0-9a-f-]{36}-\d{4}\.jsonl$/u;
+const LOG_FILE_PREFIX = "nexa";
+const LOG_FILE_PATTERN = segmentLogFilePattern(LOG_FILE_PREFIX);
 const INVALID_MODULE = "extension.invalid-module";
 const INVALID_CODE = "diagnostic.invalid-code";
 
@@ -82,23 +80,7 @@ export async function prepareLogDirectory(
     await mkdir(location.root, { recursive: true, mode: 0o700 });
     return location.root;
   }
-  const root = await realpath(location.root);
-  let directory = root;
-  for (const part of [".nexa", "log"]) {
-    const candidate = join(directory, part);
-    await mkdir(candidate, { recursive: true, mode: 0o700 });
-    const actual = await realpath(candidate);
-    const offset = relative(root, actual);
-    if (
-      offset === "" ||
-      offset === ".." ||
-      offset.startsWith(`..${sep}`) ||
-      isAbsolute(offset)
-    )
-      throw new Error("Nexa diagnostic directory leaves the project root.");
-    directory = actual;
-  }
-  return directory;
+  return prepareContainedDirectory(location.root, [".nexa", "log"]);
 }
 
 export function logFileName(
@@ -106,7 +88,7 @@ export function logFileName(
   instanceId: string,
   segment: number,
 ): string {
-  return `${start.toISOString().replaceAll(":", "-")}-nexa-${instanceId}-${String(segment).padStart(4, "0")}.jsonl`;
+  return segmentLogFileName(start, LOG_FILE_PREFIX, instanceId, segment);
 }
 
 /** Deletes only Nexa segment files, by age and count, never the active one. */
@@ -119,30 +101,10 @@ export async function pruneLogFiles(
     readonly now?: number;
   },
 ): Promise<number> {
-  const now = options.now ?? Date.now();
-  const candidates: { name: string; mtimeMs: number }[] = [];
-  for (const name of await readdir(directory)) {
-    if (!LOG_FILE_PATTERN.test(name)) continue;
-    const stats = await lstat(join(directory, name));
-    if (stats.isFile()) candidates.push({ name, mtimeMs: stats.mtimeMs });
-  }
-  candidates.sort((left, right) => right.name.localeCompare(left.name));
-  let removed = 0;
-  let kept = options.active === undefined ? 0 : 1;
-  for (const candidate of candidates) {
-    if (candidate.name === options.active) continue;
-    const expired =
-      now - candidate.mtimeMs > options.retentionDays * 86_400_000;
-    if (expired || kept >= options.maxFiles) {
-      await unlink(join(directory, candidate.name)).then(
-        () => removed++,
-        () => undefined,
-      );
-    } else {
-      kept++;
-    }
-  }
-  return removed;
+  return pruneSegmentLogFiles(directory, {
+    ...options,
+    pattern: LOG_FILE_PATTERN,
+  });
 }
 
 function locationKey(location: LogLocation): string {

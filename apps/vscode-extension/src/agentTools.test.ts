@@ -69,6 +69,15 @@ describe("AgentWorkspace containment", () => {
     );
   });
 
+  it("follows a junction that stays inside the project and reports its real path", async () => {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "b.txt"), "inside");
+    symlinkSync(join(root, "src"), join(root, "alias"), "junction");
+    const result = await workspace.readFile("alias/b.txt");
+    expect(result.content).toBe("inside");
+    expect(result.target.relative).toBe("src/b.txt");
+  });
+
   it("reads numbered line ranges and lists without protected folders", async () => {
     mkdirSync(join(root, ".git"));
     expect((await workspace.readFile("a.txt", 2, 3)).content).toBe(

@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import {
+  openWithCorruptRecovery,
+  runSqliteTransaction,
+} from "@nexa-commons/sdk/storage";
 import {
   conversationMessageSchema,
   MAX_COMPACTION_SUMMARY_CHARS,
@@ -763,23 +767,7 @@ export class SessionStore {
   }
 
   #transaction<T>(operation: () => T): T {
-    this.#database.exec("BEGIN IMMEDIATE");
-    try {
-      const result = operation();
-      this.#database.exec("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        this.#database.exec("ROLLBACK");
-      } catch (rollbackError) {
-        throw new AggregateError(
-          [error, rollbackError],
-          "History transaction and rollback both failed.",
-          { cause: rollbackError },
-        );
-      }
-      throw error;
-    }
+    return runSqliteTransaction(this.#database, operation);
   }
 }
 
@@ -787,25 +775,13 @@ export function openSessionStore(databasePath: string): {
   readonly store: SessionStore;
   readonly recoveredFrom?: string;
 } {
-  try {
-    return { store: new SessionStore(databasePath) };
-  } catch (error) {
-    if (!isCorruptDatabase(error) || !existsSync(databasePath)) throw error;
-    const recoveredFrom = `${databasePath}.corrupt-${Date.now()}`;
-    renameSync(databasePath, recoveredFrom);
-    for (const suffix of ["-wal", "-shm"]) {
-      const sidecar = `${databasePath}${suffix}`;
-      if (existsSync(sidecar)) renameSync(sidecar, `${recoveredFrom}${suffix}`);
-    }
-    return { store: new SessionStore(databasePath), recoveredFrom };
-  }
-}
-
-function isCorruptDatabase(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    /not a database|malformed|integrity check/iu.test(error.message)
+  const { value, recoveredFrom } = openWithCorruptRecovery(
+    databasePath,
+    (path) => new SessionStore(path),
   );
+  return recoveredFrom === undefined
+    ? { store: value }
+    : { store: value, recoveredFrom };
 }
 
 function tokenMetadata(event: {

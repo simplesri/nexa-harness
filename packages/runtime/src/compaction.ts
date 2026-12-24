@@ -1,66 +1,24 @@
+import {
+  compactedHistory,
+  type CompactableMessage,
+  type CompactionPlan,
+  type CompactionRecord,
+} from "@nexa-commons/sdk/context";
 import type { PromptMessage } from "./chat.js";
+
+export {
+  estimateTokens,
+  planCompaction,
+  shouldCompact,
+  type CompactableMessage,
+  type CompactionPlan,
+  type CompactionRecord,
+} from "@nexa-commons/sdk/context";
 
 /** Upper bound on a stored compaction summary. */
 export const MAX_COMPACTION_SUMMARY_CHARS = 16_000;
 /** Bound on the transcript sent to the summarizer in one compaction. */
 export const MAX_COMPACTION_INPUT_CHARS = 400_000;
-
-/** Rough character-based estimate; always labeled "estimated" in the UI. */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
-}
-
-export function shouldCompact(input: {
-  readonly contextTokens: number | undefined;
-  readonly windowTokens: number | undefined;
-  readonly thresholdPercent: number;
-}): boolean {
-  const { contextTokens, windowTokens, thresholdPercent } = input;
-  if (contextTokens === undefined || windowTokens === undefined) return false;
-  if (windowTokens <= 0) return false;
-  return (contextTokens / windowTokens) * 100 >= thresholdPercent;
-}
-
-export interface CompactableMessage {
-  readonly id: string;
-  readonly role: "user" | "assistant";
-  readonly content: string;
-}
-
-export interface CompactionRecord {
-  /** Last message (inclusive) the summary replaces in prompts. */
-  readonly throughMessageId: string;
-  readonly summary: string;
-}
-
-export interface CompactionPlan {
-  readonly summarize: readonly CompactableMessage[];
-  readonly throughMessageId: string;
-}
-
-/**
- * Chooses messages after the previous compaction point, keeping the most
- * recent `keepRecent` verbatim. Returns undefined when there is too little to
- * summarize.
- */
-export function planCompaction(
-  messages: readonly CompactableMessage[],
-  keepRecent: number,
-  previous?: CompactionRecord,
-): CompactionPlan | undefined {
-  const start =
-    previous === undefined
-      ? 0
-      : messages.findIndex(({ id }) => id === previous.throughMessageId) + 1;
-  const candidates = messages.slice(
-    start,
-    Math.max(start, messages.length - Math.max(0, keepRecent)),
-  );
-  if (candidates.length < 2) return undefined;
-  const last = candidates[candidates.length - 1];
-  if (last === undefined) return undefined;
-  return { summarize: candidates, throughMessageId: last.id };
-}
 
 export function compactionPrompt(
   plan: CompactionPlan,
@@ -93,20 +51,5 @@ export function compactedPromptHistory<T extends CompactableMessage>(
   record: CompactionRecord | undefined,
   toPrompt: (message: T) => PromptMessage,
 ): PromptMessage[] {
-  const cut =
-    record === undefined
-      ? -1
-      : messages.findIndex(({ id }) => id === record.throughMessageId);
-  if (record === undefined || cut < 0) return messages.map(toPrompt);
-  return [
-    {
-      role: "user",
-      content: `[Summary of the earlier conversation, compacted to save context]\n\n${record.summary}`,
-    },
-    {
-      role: "assistant",
-      content: "Understood. I will continue from this summary.",
-    },
-    ...messages.slice(cut + 1).map(toPrompt),
-  ];
+  return compactedHistory(messages, record, toPrompt);
 }

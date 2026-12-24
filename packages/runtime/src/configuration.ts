@@ -1,7 +1,13 @@
 import { z } from "zod";
+import {
+  mergeCatalogZones,
+  mergeZoneItems,
+  safeEndpointSchema,
+} from "@nexa-commons/sdk/config/policy";
 import { SETTING_LIMITS } from "./settings.js";
 import {
   DEFAULT_PERMISSION_PRESET,
+  migratePermissionPreset,
   PERMISSION_PRESETS,
   type PermissionPreset,
 } from "./permissions.js";
@@ -34,11 +40,17 @@ const reviewConfigSchema = z
   })
   .strict();
 
+/** Accepts identifiers stored before the unified vocabulary (`ask-always`, `autonomous`). */
+const permissionPresetSchema = z.preprocess(
+  (value) => migratePermissionPreset(value) ?? value,
+  z.enum(PERMISSION_PRESETS),
+);
+
 const agentConfigSchema = z
   .object({
-    defaultPermissionPreset: z.enum(PERMISSION_PRESETS).optional(),
+    defaultPermissionPreset: permissionPresetSchema.optional(),
     /** Presets offered in the UI; a user list can only narrow the publisher list. */
-    permissionPresets: z.array(z.enum(PERMISSION_PRESETS)).min(1).optional(),
+    permissionPresets: z.array(permissionPresetSchema).min(1).optional(),
     review: reviewConfigSchema.optional(),
   })
   .strict();
@@ -69,21 +81,7 @@ const maxOutputTokensSchema = z
   .min(SETTING_LIMITS.maxOutputTokens.min)
   .max(SETTING_LIMITS.maxOutputTokens.max);
 
-const safeEndpoint = z
-  .string()
-  .url()
-  .refine((value) => {
-    const url = new URL(value);
-    return (
-      url.username.length === 0 &&
-      url.password.length === 0 &&
-      url.search.length === 0 &&
-      url.hash.length === 0 &&
-      (url.protocol === "https:" ||
-        (url.protocol === "http:" &&
-          ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
-    );
-  }, "Endpoint must use HTTPS, or HTTP on loopback.");
+const safeEndpoint = safeEndpointSchema();
 
 const providerIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 const modelIdSchema = z.string().min(1).max(256);
@@ -116,25 +114,7 @@ const resourceConfigFields = {
   skills: resourceList(skillSchema).optional(),
 };
 
-function mergeResourceSettings<T extends { id: string; enabled: boolean }>(
-  publisher: readonly T[] = [],
-  user: readonly T[] = [],
-  overrides: Readonly<Record<string, boolean>> = {},
-): (T & { readonly source: "publisher" | "user" })[] {
-  const entries = new Map<
-    string,
-    T & { readonly source: "publisher" | "user" }
-  >();
-  for (const entry of publisher)
-    entries.set(entry.id, { ...entry, source: "publisher" });
-  for (const entry of user) entries.set(entry.id, { ...entry, source: "user" });
-  return [...entries.values()].map((entry) => ({
-    ...entry,
-    enabled: Object.hasOwn(overrides, entry.id)
-      ? (overrides[entry.id] ?? entry.enabled)
-      : entry.enabled,
-  }));
-}
+const mergeResourceSettings = mergeZoneItems;
 
 export const PROVIDER_ADAPTERS = ["deepseek", "openai-compatible"] as const;
 export type ProviderAdapter = (typeof PROVIDER_ADAPTERS)[number];
@@ -317,22 +297,13 @@ export function resolveRecommendedModels(
   userModels: RecommendedModels | undefined,
 ): Readonly<Record<string, readonly RecommendedModel[]>> {
   const providerIds = new Set(publisher.providers.map((item) => item.id));
-  const merged = new Map<
-    string,
-    RecommendedModels["models"][number] & { readonly order: number }
-  >();
-  let order = 0;
-  for (const model of [
-    ...(publisherModels?.models ?? []),
-    ...(userModels?.models ?? []),
-  ]) {
-    const key = `${model.providerId}\u0000${model.id}`;
-    const previous = merged.get(key);
-    merged.set(key, { ...model, order: previous?.order ?? order++ });
-  }
   const result: Record<string, RecommendedModel[]> = {};
-  for (const model of [...merged.values()].sort((a, b) => a.order - b.order)) {
-    if (model.hidden === true || !providerIds.has(model.providerId)) continue;
+  for (const model of mergeCatalogZones(
+    publisherModels?.models,
+    userModels?.models,
+    (entry) => `${entry.providerId}\u0000${entry.id}`,
+  )) {
+    if (!providerIds.has(model.providerId)) continue;
     (result[model.providerId] ??= []).push({
       id: model.id,
       displayName: model.displayName,

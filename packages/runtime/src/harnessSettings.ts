@@ -1,36 +1,30 @@
 import { z } from "zod";
+import {
+  applyPreference,
+  describePreferences,
+  preferenceSectionSchema,
+  validatePreference,
+  type NumberPreferenceSpec,
+  type PreferenceDescriptor,
+  type PreferenceSource,
+  type PreferenceView,
+} from "@nexa-commons/sdk/config/policy";
 
 /**
  * Publisher-tunable harness preferences (context, budgets, memory, MCP).
  * Code owns the bounds; the publisher zone supplies defaults and the user zone
- * overrides them. Memory consent (`memory.enabled`) is user-zone only.
+ * overrides them. Memory consent (`memory.enabled`) is user-zone only. The
+ * precedence/validation engine is shared from NexaCommons `config/policy`.
  */
 export const HARNESS_SECTIONS = ["context", "budget", "memory", "mcp"] as const;
 export type HarnessSection = (typeof HARNESS_SECTIONS)[number];
 
-interface NumberDescriptor {
-  readonly kind: "number";
-  readonly min: number;
-  readonly max: number;
-  readonly default: number;
-}
-interface BooleanDescriptor {
-  readonly kind: "boolean";
-  readonly default: boolean;
-  /** True when only the user zone may set it (consent). */
-  readonly userOnly?: boolean;
-}
+export type HarnessPreferenceDescriptor = PreferenceDescriptor<
+  HarnessPreferenceKey,
+  HarnessSection
+>;
 
-export interface HarnessPreferenceDescriptor {
-  readonly key: HarnessPreferenceKey;
-  readonly section: HarnessSection;
-  readonly field: string;
-  readonly label: string;
-  readonly description: string;
-  readonly spec: NumberDescriptor | BooleanDescriptor;
-}
-
-const num = (min: number, max: number, def: number): NumberDescriptor => ({
+const num = (min: number, max: number, def: number): NumberPreferenceSpec => ({
   kind: "number",
   min,
   max,
@@ -155,24 +149,14 @@ function descriptor(key: HarnessPreferenceKey): HarnessPreferenceDescriptor {
 }
 
 function sectionSchema(section: HarnessSection, zone: "publisher" | "user") {
-  const shape: Record<string, z.ZodType> = {};
-  for (const item of HARNESS_PREFERENCE_DESCRIPTORS) {
-    if (item.section !== section) continue;
-    if (item.spec.kind === "boolean") {
-      if (item.spec.userOnly === true && zone === "publisher") continue;
-      shape[item.field] = z.boolean().optional();
-    } else {
-      shape[item.field] = z
-        .number()
-        .int()
-        .min(item.spec.min)
-        .max(item.spec.max)
-        .optional();
-    }
-  }
-  if (section === "memory" && zone === "publisher")
-    shape["available"] = z.boolean().optional();
-  return z.object(shape).strict().optional();
+  return preferenceSectionSchema(
+    HARNESS_PREFERENCE_DESCRIPTORS,
+    section,
+    zone,
+    section === "memory" && zone === "publisher"
+      ? { available: z.boolean().optional() }
+      : {},
+  );
 }
 
 export const harnessPublisherFields = Object.fromEntries(
@@ -211,41 +195,15 @@ export interface EffectiveHarnessSettings {
   readonly mcp: { readonly callTimeoutSeconds: number };
 }
 
-export type HarnessPreferenceSource = "user" | "publisher" | "default";
+export type HarnessPreferenceSource = PreferenceSource;
 
-export interface HarnessPreferenceView {
-  readonly key: HarnessPreferenceKey;
-  readonly value: number | boolean;
-  readonly source: HarnessPreferenceSource;
-}
-
-function lookup(
-  zone: ZoneValues | undefined,
-  item: HarnessPreferenceDescriptor,
-): unknown {
-  return zone?.[item.section]?.[item.field];
-}
+export type HarnessPreferenceView = PreferenceView<HarnessPreferenceKey>;
 
 export function describeHarnessPreferences(
   publisher: ZoneValues | undefined,
   user: ZoneValues | undefined,
 ): readonly HarnessPreferenceView[] {
-  return HARNESS_PREFERENCE_DESCRIPTORS.map((item) => {
-    const userValue = lookup(user, item);
-    if (userValue !== undefined)
-      return { key: item.key, value: userValue as number, source: "user" };
-    const publisherValue =
-      item.spec.kind === "boolean" && item.spec.userOnly === true
-        ? undefined
-        : lookup(publisher, item);
-    if (publisherValue !== undefined)
-      return {
-        key: item.key,
-        value: publisherValue as number,
-        source: "publisher",
-      };
-    return { key: item.key, value: item.spec.default, source: "default" };
-  });
+  return describePreferences(HARNESS_PREFERENCE_DESCRIPTORS, publisher, user);
 }
 
 export function resolveHarnessSettings(
@@ -288,20 +246,7 @@ export function validateHarnessPreference(
   key: HarnessPreferenceKey,
   value: number | boolean | null,
 ): number | boolean | null {
-  if (value === null) return null;
-  const { spec } = descriptor(key);
-  if (spec.kind === "boolean") {
-    if (typeof value !== "boolean") throw new Error("Expected true or false.");
-    return value;
-  }
-  if (
-    typeof value !== "number" ||
-    !Number.isInteger(value) ||
-    value < spec.min ||
-    value > spec.max
-  )
-    throw new Error(`Expected a whole number from ${spec.min} to ${spec.max}.`);
-  return value;
+  return validatePreference(descriptor(key), value);
 }
 
 /** Returns a copy of the user zone with one preference set or cleared. */
@@ -310,13 +255,5 @@ export function applyHarnessPreference<T extends ZoneValues>(
   key: HarnessPreferenceKey,
   value: number | boolean | null,
 ): T {
-  const item = descriptor(key);
-  const checked = validateHarnessPreference(key, value);
-  const section: Record<string, unknown> = { ...user[item.section] };
-  if (checked === null) delete section[item.field];
-  else section[item.field] = checked;
-  const next: ZoneValues = { ...user };
-  if (Object.keys(section).length === 0) delete next[item.section];
-  else next[item.section] = section;
-  return next as T;
+  return applyPreference(user, descriptor(key), value);
 }

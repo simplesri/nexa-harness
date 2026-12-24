@@ -174,6 +174,24 @@ describe("MemoryService", () => {
     await reopened.dispose();
   });
 
+  it("ranks recall across scopes so one scope cannot crowd out a better match", async () => {
+    const { create } = await service();
+    const memory = create();
+    await memory.remember({
+      content: "Prefer pnpm in examples.",
+      scope: "user",
+      category: "preference",
+    });
+    await memory.remember({
+      content: "Run pnpm workspace build before packaging.",
+      scope: "project",
+      category: "convention",
+    });
+    const records = await memory.recall("pnpm workspace build", "all", 1);
+    expect(records.map((record) => record.scope)).toEqual(["project"]);
+    await memory.dispose();
+  });
+
   it("cites recalled records and purges unpinned records past retention", async () => {
     // The provider stamps records with the real clock; only the purge cutoff is faked.
     let now = Date.now();

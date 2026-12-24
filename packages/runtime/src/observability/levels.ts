@@ -1,17 +1,17 @@
 import { z } from "zod";
+import {
+  LOG_THRESHOLD_SEVERITY,
+  passesThreshold,
+  resolveModuleRule as resolveSharedModuleRule,
+  type LogSeverityLevel,
+  type LogSeverityThreshold,
+} from "@nexa-commons/sdk/observability/levels";
 
-export const LOG_SEVERITY = {
-  trace: 10,
-  debug: 20,
-  info: 30,
-  warn: 40,
-  error: 50,
-  fatal: 60,
-  silent: Number.POSITIVE_INFINITY,
-} as const;
+/** Shared with NexaCommons `observability/levels` (browser-safe). */
+export const LOG_SEVERITY = LOG_THRESHOLD_SEVERITY;
 
-export type LogThreshold = keyof typeof LOG_SEVERITY;
-export type LogLevel = Exclude<LogThreshold, "silent">;
+export type LogThreshold = LogSeverityThreshold;
+export type LogLevel = LogSeverityLevel;
 
 export const LOG_SINK_IDS = ["console", "file", "database", "output"] as const;
 export type LogSinkId = (typeof LOG_SINK_IDS)[number];
@@ -160,13 +160,7 @@ export function resolveModuleRule(
   rules: Readonly<Record<string, LogThreshold>>,
   module: string,
 ): LogThreshold | undefined {
-  let candidate = module;
-  for (;;) {
-    if (Object.hasOwn(rules, candidate)) return rules[candidate];
-    const dot = candidate.lastIndexOf(".");
-    if (dot < 0) return undefined;
-    candidate = candidate.slice(0, dot);
-  }
+  return resolveSharedModuleRule(rules, module);
 }
 
 export function moduleThreshold(
@@ -195,9 +189,7 @@ export function sinkThreshold(
   return settings.level;
 }
 
-export function passes(level: LogLevel, threshold: LogThreshold): boolean {
-  return LOG_SEVERITY[level] >= LOG_SEVERITY[threshold];
-}
+export const passes = passesThreshold;
 
 /**
  * A record reaches a sink only when it passes both the module gate and that

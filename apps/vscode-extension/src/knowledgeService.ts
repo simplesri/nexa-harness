@@ -33,6 +33,11 @@ export interface KnowledgeServiceOptions {
   readonly appHome?: string;
   /** The active trusted project root, or undefined when none is open. */
   readonly projectRoot: () => string | undefined;
+  /**
+   * The Knowledge tab's chosen source folder (the code base discovery scans and
+   * whose project scope the tab shows). Undefined means the active project root.
+   */
+  readonly sourceRoot?: () => string | undefined;
   /** The current chat mode; Ask and Plan may create knowledge but never update it. */
   readonly mode: () => AgentMode;
   readonly settings: () => KnowledgeSettingsLike;
@@ -84,6 +89,32 @@ export class KnowledgeToolService implements KnowledgeToolPort {
     return projectRoot === undefined ? undefined : projectIdOf(projectRoot);
   }
 
+  /**
+   * Project id the Knowledge tab works with: the chosen source folder's project
+   * when one is selected, otherwise the active project. The agent's own
+   * knowledge tools always use the active project ({@link projectId}).
+   */
+  uiProjectId(): string | undefined {
+    const sourceRoot = this.#options.sourceRoot?.();
+    return sourceRoot === undefined
+      ? this.projectId()
+      : projectIdOf(sourceRoot);
+  }
+
+  /** The Knowledge tab's project knowledge folder (`<root>/projects/<id>`). */
+  uiDestinationDirectory(): string | undefined {
+    const projectId = this.uiProjectId();
+    return projectId === undefined
+      ? undefined
+      : join(this.root, "projects", projectId);
+  }
+
+  #serviceFor(source: KnowledgeTelemetrySource): KnowledgeService {
+    return source === "ui"
+      ? this.#service({ projectId: this.uiProjectId() })
+      : this.#service();
+  }
+
   #service(override?: {
     readonly root?: string;
     readonly projectId?: string | undefined;
@@ -123,7 +154,7 @@ export class KnowledgeToolService implements KnowledgeToolPort {
     const location = resolveKnowledgeLocation(
       this.root,
       scope,
-      this.projectId(),
+      this.uiProjectId(),
       path,
     );
     if (location === undefined) return undefined;
@@ -186,7 +217,7 @@ export class KnowledgeToolService implements KnowledgeToolPort {
       ...partial,
     });
     try {
-      const result = await this.#service().search({
+      const result = await this.#serviceFor(source).search({
         query: input.query,
         scope: input.scope,
         ...(input.type === undefined ? {} : { type: input.type }),
@@ -243,7 +274,7 @@ export class KnowledgeToolService implements KnowledgeToolPort {
       durationMs: Math.max(0, Math.round(this.#now() - started)),
     });
     try {
-      const result = await this.#service().read({
+      const result = await this.#serviceFor(source).read({
         scope: input.scope satisfies KnowledgeScope,
         path: input.path,
         ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
@@ -307,7 +338,7 @@ export class KnowledgeToolService implements KnowledgeToolPort {
       durationMs: Math.max(0, Math.round(this.#now() - started)),
     });
     try {
-      const result = await this.#service().save({
+      const result = await this.#serviceFor(source).save({
         scope: input.scope,
         path: input.path,
         content: input.content,
@@ -377,7 +408,7 @@ export class KnowledgeToolService implements KnowledgeToolPort {
   async list(scope: KnowledgeScope): Promise<KnowledgeListResult> {
     const started = this.#now();
     try {
-      const result = await this.#service().list({ scope });
+      const result = await this.#serviceFor("ui").list({ scope });
       this.#emit("knowledge.ui.refresh", {
         operation: "list",
         scope,

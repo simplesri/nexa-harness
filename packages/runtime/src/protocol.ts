@@ -500,6 +500,7 @@ export type KnowledgeDiscoveryBudgetModeView =
   (typeof KNOWLEDGE_DISCOVERY_BUDGET_MODES)[number];
 export const KNOWLEDGE_SAVE_OUTCOMES = ["created", "updated", "no-op"] as const;
 export const MAX_KNOWLEDGE_PATH_CHARS = 1_024;
+export const MAX_KNOWLEDGE_SOURCE_PATH_CHARS = 4_096;
 export const MAX_KNOWLEDGE_CONTENT_CHARS = 200_000;
 export const MAX_KNOWLEDGE_QUERY_CHARS = 256;
 export const MAX_KNOWLEDGE_TARGET_CHARS = 200;
@@ -572,6 +573,32 @@ export const knowledgeDiscoveryProgressSchema = z
   .strict();
 export type KnowledgeDiscoveryProgressView = z.infer<
   typeof knowledgeDiscoveryProgressSchema
+>;
+
+/**
+ * Where the Knowledge tab's project scope reads and writes: the chosen source
+ * folder (the code base discovery scans) and the project knowledge folder that
+ * corresponds to it. `isDefault` is true while the active project folder is the
+ * source. Paths never enter logs or telemetry; this event only reaches the
+ * local webview.
+ */
+export const knowledgeSourceRootStateSchema = z
+  .object({
+    available: z.boolean(),
+    isDefault: z.boolean(),
+    sourceRoot: z.string().min(1).max(MAX_KNOWLEDGE_SOURCE_PATH_CHARS).optional(),
+    defaultRoot: z.string().min(1).max(MAX_KNOWLEDGE_SOURCE_PATH_CHARS).optional(),
+    destinationRoot: z
+      .string()
+      .min(1)
+      .max(MAX_KNOWLEDGE_SOURCE_PATH_CHARS)
+      .optional(),
+    projectId: z.string().min(1).max(64).optional(),
+    message: z.string().max(500).optional(),
+  })
+  .strict();
+export type KnowledgeSourceRootState = z.infer<
+  typeof knowledgeSourceRootStateSchema
 >;
 
 export const webviewMessageSchema = z.discriminatedUnion("type", [
@@ -749,6 +776,19 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
       requestId: uuidSchema,
     })
     .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.sourceRoot.status"),
+      requestId: uuidSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.sourceRoot.select"),
+      requestId: uuidSchema,
+    })
+    .strict(),
+  z.object({ type: z.literal("knowledge.sourceRoot.clear") }).strict(),
   z
     .object({
       type: z.literal("knowledge.openFile"),
@@ -1383,6 +1423,13 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
       active: z.boolean(),
       progress: knowledgeDiscoveryProgressSchema.optional(),
     })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.sourceRoot.state"),
+      requestId: uuidSchema.optional(),
+    })
+    .extend(knowledgeSourceRootStateSchema.shape)
     .strict(),
   z
     .object({

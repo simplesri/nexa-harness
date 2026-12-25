@@ -1446,6 +1446,36 @@ code.mcp-detail {
 .knowledge-dialog p {
   margin: 4px 0;
 }
+.knowledge-source {
+  border: 1px solid var(--nexa-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--nexa-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.knowledge-source-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+.knowledge-source-label {
+  font-size: 0.85em;
+  opacity: 0.8;
+  flex: 0 0 auto;
+}
+.knowledge-source-path {
+  overflow-wrap: anywhere;
+}
+.knowledge-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 .knowledge-continue {
   display: flex;
   flex-wrap: wrap;

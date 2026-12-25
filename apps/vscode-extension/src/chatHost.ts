@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import {
@@ -95,6 +95,10 @@ import { composeSystemPrompt } from "./systemPrompt.js";
 import { MemoryService } from "./memoryService.js";
 import { KnowledgeToolService } from "./knowledgeService.js";
 import { KnowledgeDiscoveryRunner } from "./knowledgeDiscovery.js";
+import {
+  KnowledgeSourceStore,
+  knowledgeSourceStorePath,
+} from "./knowledgeSource.js";
 import type { BootstrapTarget } from "./memoryBootstrap.js";
 import { Supervisor, supervisorDatabasePath } from "./supervisorAudit.js";
 import { PROMPT_VERSIONS_FILENAME, PromptVersions } from "./promptVersions.js";
@@ -258,6 +262,9 @@ export class ChatHost implements WebviewViewProvider {
   readonly #knowledge: KnowledgeToolService;
   readonly #knowledgeDiscovery: KnowledgeDiscoveryRunner;
   readonly #knowledgeLogger: Logger;
+  #knowledgeSource: KnowledgeSourceStore;
+  /** The chosen Knowledge source folder for the active project, when one is set. */
+  #knowledgeSourceRoot: string | undefined;
   readonly #supervisorLogger: Logger;
   #promptVersions: PromptVersions;
   #toolCatalog: ToolCatalogStore;
@@ -334,6 +341,10 @@ export class ChatHost implements WebviewViewProvider {
     });
     this.#memoryLogger = logger.child("storage.memory");
     this.#knowledgeLogger = logger.child("storage.knowledge");
+    this.#knowledgeSource = new KnowledgeSourceStore(
+      knowledgeSourceStorePath(configuration.roots.user),
+      this.#knowledgeLogger,
+    );
     const knowledgeDefaults = {
       enabled: false,
       userEnabled: false,
@@ -344,6 +355,7 @@ export class ChatHost implements WebviewViewProvider {
     };
     this.#knowledge = new KnowledgeToolService({
       projectRoot: () => this.#projectScope.root,
+      sourceRoot: () => this.#knowledgeSourceRoot,
       mode: () => this.#mode,
       settings: () =>
         this.#configReady
@@ -359,6 +371,7 @@ export class ChatHost implements WebviewViewProvider {
       knowledge: this.#knowledge,
       configReady: () => this.#configReady,
       projectRoot: () => this.#projectScope.root,
+      sourceRoot: () => this.#knowledgeSourceRoot,
       workspaceId: () => this.#projectScope.workspaceId,
       store: () => this.#store,
       broadcast: (event) => this.#broadcast(event),
@@ -522,6 +535,7 @@ export class ChatHost implements WebviewViewProvider {
     try {
       const result = await this.#configuration.initialize({ force });
       this.#configReady = true;
+      await this.#refreshKnowledgeSourceRoot();
       if (result.canFetchPublisherScripts)
         reachableConfigVersion = result.snapshot.version;
       this.#instrumentation.emit(
@@ -672,6 +686,12 @@ export class ChatHost implements WebviewViewProvider {
         : join(userRoot, "app-config", TOOL_POLICIES_FILENAME),
       this.#toolLogger,
     );
+    this.#knowledgeSource = new KnowledgeSourceStore(
+      knowledgeSourceStorePath(userRoot),
+      this.#knowledgeLogger,
+    );
+    this.#knowledgeSourceRoot = undefined;
+    await this.#refreshKnowledgeSourceRoot();
     this.#watchUserZone();
     this.#permissionOverride = undefined;
     this.#review.dispose();
@@ -1466,6 +1486,22 @@ export class ChatHost implements WebviewViewProvider {
           });
           return;
         }
+        case "knowledge.sourceRoot.status": {
+          await this.#refreshKnowledgeSourceRoot();
+          await this.#post(webview, {
+            ...this.#knowledgeSourceRootEvent(),
+            requestId: message.requestId,
+          });
+          return;
+        }
+        case "knowledge.sourceRoot.select": {
+          await this.#selectKnowledgeSourceRoot();
+          return;
+        }
+        case "knowledge.sourceRoot.clear": {
+          await this.#clearKnowledgeSourceRoot();
+          return;
+        }
         case "knowledge.openFile": {
           const absolute = this.#knowledge.absolutePathFor(
             message.scope,
@@ -1495,6 +1531,86 @@ export class ChatHost implements WebviewViewProvider {
         message: safeErrorMessage(error),
       });
     }
+  }
+
+  /** Reloads the stored Knowledge source folder for the active project. */
+  async #refreshKnowledgeSourceRoot(): Promise<void> {
+    try {
+      this.#knowledgeSourceRoot = await this.#knowledgeSource.sourceRoot();
+    } catch {
+      this.#knowledgeSourceRoot = undefined;
+    }
+  }
+
+  /** Source and destination paths the Knowledge tab shows (local webview only). */
+  #knowledgeSourceRootEvent(): Extract<
+    RuntimeEvent,
+    { readonly type: "knowledge.sourceRoot.state" }
+  > {
+    const defaultRoot = this.#projectScope.root;
+    const sourceRoot = this.#knowledgeSourceRoot ?? defaultRoot;
+    const projectId = this.#knowledge.uiProjectId();
+    const destinationRoot = this.#knowledge.uiDestinationDirectory();
+    return {
+      type: "knowledge.sourceRoot.state",
+      available:
+        sourceRoot !== undefined &&
+        projectId !== undefined &&
+        destinationRoot !== undefined,
+      isDefault: this.#knowledgeSourceRoot === undefined,
+      ...(sourceRoot === undefined ? {} : { sourceRoot }),
+      ...(defaultRoot === undefined ? {} : { defaultRoot }),
+      ...(destinationRoot === undefined ? {} : { destinationRoot }),
+      ...(projectId === undefined ? {} : { projectId }),
+    };
+  }
+
+  /** Opens a folder picker and stores the chosen Knowledge source folder. */
+  async #selectKnowledgeSourceRoot(): Promise<void> {
+    if (!workspace.isTrusted)
+      throw new Error(
+        "Trust this workspace before choosing a knowledge source folder.",
+      );
+    if (this.#knowledgeDiscovery.active)
+      throw new Error(
+        "Wait for the current project knowledge discovery run to finish before changing the source folder.",
+      );
+    const current = this.#knowledgeSourceRoot ?? this.#projectScope.root;
+    const selected = await window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      openLabel: "Use as knowledge source",
+      title: "Select Knowledge Source Folder",
+      ...(current === undefined ? {} : { defaultUri: Uri.file(current) }),
+    });
+    const folder = selected?.[0];
+    if (folder === undefined) return;
+    let canonical: string;
+    try {
+      const info = await stat(folder.fsPath);
+      if (!info.isDirectory()) throw new Error("not a directory");
+      canonical = await realpath(folder.fsPath);
+    } catch {
+      throw new Error("That folder is not available.");
+    }
+    await this.#knowledgeSource.set(canonical);
+    this.#knowledgeSourceRoot = canonical;
+    this.#knowledgeLogger.log("info", "knowledge.source.selected");
+    await this.#broadcast(this.#knowledgeSourceRootEvent());
+    await this.#broadcast({ type: "knowledge.changed", scope: "both" });
+  }
+
+  async #clearKnowledgeSourceRoot(): Promise<void> {
+    if (this.#knowledgeDiscovery.active)
+      throw new Error(
+        "Wait for the current project knowledge discovery run to finish before changing the source folder.",
+      );
+    await this.#knowledgeSource.clear();
+    this.#knowledgeSourceRoot = undefined;
+    this.#knowledgeLogger.log("info", "knowledge.source.cleared");
+    await this.#broadcast(this.#knowledgeSourceRootEvent());
+    await this.#broadcast({ type: "knowledge.changed", scope: "both" });
   }
 
   /** Why a knowledge scope is unavailable for UI reads, or the effective settings. */
@@ -1528,7 +1644,10 @@ export class ChatHost implements WebviewViewProvider {
           reason: "scope-disabled",
           message: "Project knowledge is turned off in Config › Knowledge.",
         };
-      if (this.#projectScope.root === undefined || !workspace.isTrusted)
+      if (
+        !workspace.isTrusted ||
+        (this.#knowledgeSourceRoot ?? this.#projectScope.root) === undefined
+      )
         return {
           ok: false,
           reason: "scope-disabled",

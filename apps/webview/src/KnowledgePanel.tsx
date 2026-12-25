@@ -3,6 +3,7 @@ import {
   type KnowledgeDiscoveryProgressView,
   type KnowledgeListEntryView,
   type KnowledgeSearchHitView,
+  type KnowledgeSourceRootState,
   type RuntimeEvent,
 } from "@nexa-harness/runtime/protocol";
 import { send, subscribe } from "./bridge.js";
@@ -206,12 +207,16 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
   const [continueSteps, setContinueSteps] = useState("50");
   const [reasoning, setReasoning] = useState("");
   const reasoningRunRef = useRef("");
+  const [sourceState, setSourceState] = useState<
+    KnowledgeSourceRootState | undefined
+  >(undefined);
 
   const listRequestRef = useRef("");
   const searchRequestRef = useRef("");
   const readRequestRef = useRef("");
   const saveRequestRef = useRef("");
   const statusRequestRef = useRef("");
+  const sourceRootRequestRef = useRef("");
   const dirtyRef = useRef(dirty);
   const editingRef = useRef(editing);
   const selectedRef = useRef(selected);
@@ -472,6 +477,25 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
     send({ type: "knowledge.discovery.status", requestId });
   }, [config.ready]);
 
+  // Ask where the project scope currently reads from and writes to.
+  useEffect(() => {
+    if (!config.ready) return;
+    const requestId = crypto.randomUUID();
+    sourceRootRequestRef.current = requestId;
+    send({ type: "knowledge.sourceRoot.status", requestId });
+  }, [config.ready]);
+
+  function selectSourceRoot(): void {
+    send({
+      type: "knowledge.sourceRoot.select",
+      requestId: crypto.randomUUID(),
+    });
+  }
+
+  function clearSourceRoot(): void {
+    send({ type: "knowledge.sourceRoot.clear" });
+  }
+
   // Keep elapsed time moving while a discovery run is active.
   useEffect(() => {
     if (!discoveryActive) return;
@@ -634,6 +658,31 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
           }
           setDiscovery(event.progress);
           setDiscoveryActive(event.active);
+          return;
+        }
+        case "knowledge.sourceRoot.state": {
+          if (
+            event.requestId !== undefined &&
+            event.requestId !== sourceRootRequestRef.current
+          )
+            return;
+          setSourceState({
+            available: event.available,
+            isDefault: event.isDefault,
+            ...(event.sourceRoot === undefined
+              ? {}
+              : { sourceRoot: event.sourceRoot }),
+            ...(event.defaultRoot === undefined
+              ? {}
+              : { defaultRoot: event.defaultRoot }),
+            ...(event.destinationRoot === undefined
+              ? {}
+              : { destinationRoot: event.destinationRoot }),
+            ...(event.projectId === undefined
+              ? {}
+              : { projectId: event.projectId }),
+            ...(event.message === undefined ? {} : { message: event.message }),
+          });
           return;
         }
         case "knowledge.changed": {
@@ -1095,6 +1144,72 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
     );
   }
 
+  function renderSourceRoot(): ReactElement | null {
+    if (scope !== "project") return null;
+    const state = sourceState;
+    const canChange =
+      config.ready && state?.available === true && !discoveryActive;
+    const message =
+      state?.message ??
+      (state !== undefined && !state.available
+        ? "Open a trusted project folder to choose a knowledge source folder."
+        : undefined);
+    return (
+      <section
+        className="knowledge-source"
+        aria-label="Knowledge source and destination"
+      >
+        <p className="knowledge-source-line">
+          <span className="knowledge-source-label">Source (code base)</span>
+          <code className="knowledge-source-path">
+            {state?.sourceRoot ?? "No project folder open"}
+          </code>
+        </p>
+        <p className="knowledge-source-line">
+          <span className="knowledge-source-label">
+            Destination (project knowledge)
+          </span>
+          <code className="knowledge-source-path">
+            {state?.destinationRoot ?? "Not available"}
+          </code>
+        </p>
+        <div className="knowledge-source-actions">
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!canChange}
+            title="Choose the folder whose code and documents this project's knowledge is built from"
+            onClick={selectSourceRoot}
+          >
+            Choose source folder...
+          </button>
+          {state !== undefined && !state.isDefault && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={discoveryActive}
+              title="Reset the knowledge source to the active project folder"
+              onClick={clearSourceRoot}
+            >
+              Use active project folder
+            </button>
+          )}
+        </div>
+        {message !== undefined && (
+          <p className="field-hint" role="status">
+            {message}
+          </p>
+        )}
+        {state !== undefined && !state.isDefault && (
+          <p className="field-hint">
+            Project knowledge lists, searches and builds from this source
+            folder and saves to its knowledge destination.
+          </p>
+        )}
+      </section>
+    );
+  }
+
   function renderDiscovery(): ReactElement | null {
     if (!showProgress || discovery === undefined) return null;
     const active = discoveryActive;
@@ -1316,6 +1431,8 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
       </div>
 
       {renderDiscovery()}
+
+      {renderSourceRoot()}
 
       {scope === "project" ? (
         <div className="knowledge-discovery-row">

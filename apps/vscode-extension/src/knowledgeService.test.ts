@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMode, Instrumentation } from "@nexa-harness/runtime";
@@ -49,7 +49,7 @@ afterEach(() => {
   rmSync(projectRoot, { recursive: true, force: true });
 });
 
-function service(): KnowledgeToolService {
+function service(sourceRoot?: () => string | undefined): KnowledgeToolService {
   const logger: Logger = {
     log: () => {},
     child: () => logger,
@@ -57,6 +57,7 @@ function service(): KnowledgeToolService {
   return new KnowledgeToolService({
     appHome,
     projectRoot: () => projectRoot,
+    ...(sourceRoot === undefined ? {} : { sourceRoot }),
     mode: () => mode,
     settings: () => settings,
     logger,
@@ -352,5 +353,55 @@ describe("KnowledgeToolService UI operations", () => {
     expect(path?.startsWith(join(appHome, "knowledge", "projects"))).toBe(true);
     expect(port.absolutePathFor("project", "../escape.md")).toBeUndefined();
     expect(port.absolutePathFor("user", "notes.md")).toBe(join(appHome, "knowledge", "user", "notes.md"));
+  });
+
+  it("reads and saves the Knowledge tab's project scope from the chosen source folder", async () => {
+    const other = mkdtempSync(join(tmpdir(), "nexa-source-"));
+    try {
+      const port = service(() => other);
+      // The agent's tools always use the active project.
+      expect(port.projectId()).not.toBe(port.uiProjectId());
+      expect(port.uiDestinationDirectory()).toBe(
+        join(appHome, "knowledge", "projects", port.uiProjectId()),
+      );
+      // A UI save lands under the chosen source folder's project id.
+      const saved = await port.saveForUi({
+        scope: "project",
+        path: "from-source.md",
+        content: NOTE,
+        expectedRevision: undefined,
+        reason: undefined,
+      });
+      expect(saved.ok).toBe(true);
+      const absolute = port.absolutePathFor("project", "from-source.md");
+      expect(absolute).toBeDefined();
+      expect(absolute).toBe(
+        join(
+          appHome,
+          "knowledge",
+          "projects",
+          port.uiProjectId() ?? "",
+          "from-source.md",
+        ),
+      );
+      expect(existsSync(absolute ?? "")).toBe(true);
+      // The UI lists it; the agent's active-project scope does not see it.
+      const listed = await port.list("project");
+      expect(listed.entries.map((entry) => entry.path)).toEqual([
+        "from-source.md",
+      ]);
+      const agentSearch = await port.search({
+        query: "validation",
+        scope: "project",
+        type: undefined,
+        limit: undefined,
+      });
+      expect(agentSearch.content).not.toContain("from-source.md");
+      // Without a selected source folder the UI uses the active project again.
+      const fallback = service(() => undefined);
+      expect(fallback.uiProjectId()).toBe(fallback.projectId());
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 });

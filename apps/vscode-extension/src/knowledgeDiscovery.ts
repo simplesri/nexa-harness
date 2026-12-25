@@ -4,6 +4,7 @@ import {
   readFile,
   realpath,
   rename,
+  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -16,6 +17,7 @@ import {
   type KnowledgeDiscoveryMode,
   type KnowledgeSaveOutcome,
 } from "@nexa-commons/sdk/knowledge";
+import { projectIdOf } from "@nexa-commons/sdk/memory";
 import { prepareContainedDirectory } from "@nexa-commons/sdk/observability";
 import {
   ResourceGovernor,
@@ -112,6 +114,12 @@ export interface KnowledgeDiscoveryRunnerOptions {
   readonly knowledge: KnowledgeToolService;
   readonly configReady: () => boolean;
   readonly projectRoot: () => string | undefined;
+  /**
+   * The Knowledge tab's chosen source folder: the code base discovery scans, and
+   * whose project id is the destination knowledge folder. Undefined means the
+   * active project folder.
+   */
+  readonly sourceRoot: () => string | undefined;
   readonly workspaceId: () => string | undefined;
   readonly store: () => SessionStore;
   readonly broadcast: (event: RuntimeEvent) => Promise<void>;
@@ -143,7 +151,10 @@ interface ActiveDiscovery {
   readonly runId: string;
   readonly sessionId: string;
   readonly projectId: string;
+  /** The active project folder: session history and the continuation checkpoint. */
   readonly projectRoot: string;
+  /** The code base this run scans; also the knowledge project id it writes to. */
+  readonly sourceRoot: string;
   readonly mode: KnowledgeDiscoveryMode;
   readonly target?: string;
   readonly tracker: KnowledgeDiscoveryTracker;
@@ -248,8 +259,10 @@ export class KnowledgeDiscoveryRunner {
         progress: this.#last,
       };
     const root = this.#options.projectRoot();
-    const projectId = this.#options.knowledge.projectId();
-    if (root === undefined || projectId === undefined) return { active: false };
+    if (root === undefined) return { active: false };
+    // A checkpoint is bound to the project scope the run wrote to, which is the
+    // chosen source folder's project when one is selected.
+    const projectId = projectIdOf(this.#options.sourceRoot() ?? root);
     const checkpoint = await this.#readCheckpoint(root, projectId);
     if (checkpoint === undefined) return { active: false };
     const restored: KnowledgeDiscoveryProgressView = {
@@ -315,9 +328,13 @@ export class KnowledgeDiscoveryRunner {
         message:
           "Open a trusted project folder before building project knowledge.",
       };
+    const resolvedSource = await this.#resolveSourceRoot(root);
+    if (!resolvedSource.ok)
+      return { ok: false, message: resolvedSource.message };
+    const sourceRoot = resolvedSource.root;
     const workspaceId = this.#options.workspaceId();
-    const projectId = this.#options.knowledge.projectId();
-    if (workspaceId === undefined || projectId === undefined)
+    const projectId = projectIdOf(sourceRoot);
+    if (workspaceId === undefined)
       return {
         ok: false,
         message:
@@ -397,7 +414,7 @@ export class KnowledgeDiscoveryRunner {
       {
         mode: "agent",
         platform: process.platform,
-        workspaceRoot: root,
+        workspaceRoot: sourceRoot,
         customPrompt: "",
         browserTools: false,
       },
@@ -495,6 +512,7 @@ export class KnowledgeDiscoveryRunner {
       sessionId,
       projectId,
       projectRoot: root,
+      sourceRoot,
       mode: effectiveMode,
       ...(effectiveTarget === undefined ? {} : { target: effectiveTarget }),
       tracker,
@@ -768,6 +786,36 @@ export class KnowledgeDiscoveryRunner {
         ? {}
         : { outputTokens: active.outputTokens }),
     };
+  }
+
+  /**
+   * Resolves the code base a discovery run scans: the Knowledge tab's chosen
+   * source folder when one is selected (and still a real folder), else the
+   * active project folder. A stale selection is reported rather than silently
+   * scanning a different folder.
+   */
+  async #resolveSourceRoot(projectRoot: string): Promise<
+    | { readonly ok: true; readonly root: string }
+    | { readonly ok: false; readonly message: string }
+  > {
+    const selected = this.#options.sourceRoot();
+    if (selected === undefined) return { ok: true, root: projectRoot };
+    try {
+      const info = await stat(selected);
+      if (!info.isDirectory())
+        return {
+          ok: false,
+          message:
+            "The selected knowledge source folder is not a folder. Choose another folder or reset it to the active project.",
+        };
+      return { ok: true, root: selected };
+    } catch {
+      return {
+        ok: false,
+        message:
+          "The selected knowledge source folder is no longer available. Choose another folder or reset it to the active project.",
+      };
+    }
   }
 
   async #checkpointDirectory(projectRoot: string): Promise<string> {
@@ -1121,7 +1169,7 @@ export class KnowledgeDiscoveryRunner {
     if (conversation === undefined)
       throw new Error("The configured model does not support tool calls.");
     const discoveryKnowledge = new KnowledgeToolService({
-      projectRoot: () => active.projectRoot,
+      projectRoot: () => active.sourceRoot,
       mode: () => "agent",
       settings: () => {
         const knowledge =
@@ -1177,7 +1225,7 @@ export class KnowledgeDiscoveryRunner {
     const approvals = new ApprovalBroker<PendingApprovalContext>();
     const host = new AgentToolHost({
       runId: active.runId,
-      workspace: new AgentWorkspace(active.projectRoot),
+      workspace: new AgentWorkspace(active.sourceRoot),
       toolRule: async (names) => ({
         disabled: !names.every((name) =>
           flushing

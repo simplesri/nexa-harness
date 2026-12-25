@@ -95,6 +95,26 @@ export type StoredRunEvent =
       readonly resultHash?: string;
       /** Characters of the result content returned to the model. */
       readonly resultChars?: number;
+      /** Content-free command classification (`test`/`build`/`lint`/`typecheck`/`other`). */
+      readonly shellClass?: string;
+      /** The command's exit code; absent when the process was killed. */
+      readonly shellExitCode?: number;
+      readonly shellTimedOut?: boolean;
+    }
+  | {
+      /**
+       * One model request (agent step) with its own usage, so the Supervisor
+       * can score cache-hit and reasoning ratios per request rather than as a
+       * single turn-level sum. Content-free: sizes only, never the prompt.
+       */
+      readonly type: "agent.step";
+      readonly runId: string;
+      readonly step: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cachedInputTokens?: number;
+      readonly reasoningTokens?: number;
+      readonly toolCalls?: number;
     };
 
 export interface StoredEvent {
@@ -897,6 +917,7 @@ function eventMetadata(
     event.type === "run.started" ||
     event.type === "tool.decision" ||
     event.type === "context.compacted" ||
+    event.type === "agent.step" ||
     event.durationMs === undefined
       ? {}
       : { durationMs: event.durationMs };
@@ -915,6 +936,34 @@ function eventMetadata(
         ...(event.resultChars === undefined
           ? {}
           : { resultChars: event.resultChars }),
+        ...(event.shellClass === undefined
+          ? {}
+          : { shellClass: event.shellClass }),
+        ...(event.shellExitCode === undefined
+          ? {}
+          : { shellExitCode: event.shellExitCode }),
+        ...(event.shellTimedOut === undefined
+          ? {}
+          : { shellTimedOut: event.shellTimedOut ? 1 : 0 }),
+      };
+    case "agent.step":
+      return {
+        step: event.step,
+        ...(event.inputTokens === undefined
+          ? {}
+          : { inputTokens: event.inputTokens }),
+        ...(event.outputTokens === undefined
+          ? {}
+          : { outputTokens: event.outputTokens }),
+        ...(event.cachedInputTokens === undefined
+          ? {}
+          : { cachedInputTokens: event.cachedInputTokens }),
+        ...(event.reasoningTokens === undefined
+          ? {}
+          : { reasoningTokens: event.reasoningTokens }),
+        ...(event.toolCalls === undefined
+          ? {}
+          : { toolCalls: event.toolCalls }),
       };
     case "run.started":
       return {

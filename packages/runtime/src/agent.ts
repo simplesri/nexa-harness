@@ -437,6 +437,7 @@ export interface AgentStepRecord {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
   readonly cachedInputTokens?: number;
+  readonly reasoningTokens?: number;
   readonly elidedResults: number;
 }
 
@@ -533,6 +534,7 @@ export async function runAgentLoop(
       inputTokens?: number;
       outputTokens?: number;
       cachedInputTokens?: number;
+      reasoningTokens?: number;
     } = {};
     let resultChars = 0;
     let stepCalls = 0;

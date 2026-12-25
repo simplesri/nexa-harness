@@ -181,6 +181,73 @@ describe("Supervisor audits from history", () => {
     });
   });
 
+  it("emits one llm event per agent step and classifies command shells", () => {
+    const events = [
+      event("s1", "r1", "run.started", {
+        providerId: "p",
+        modelId: "m",
+        configDigest: "d",
+      }),
+      event("s1", "r1", "agent.step", {
+        step: 1,
+        inputTokens: 100,
+        outputTokens: 10,
+        cachedInputTokens: 0,
+        reasoningTokens: 4,
+        toolCalls: 1,
+      }),
+      event("s1", "r1", "tool.decision", {
+        callId: "c1",
+        toolName: "run_command",
+        decision: "allow",
+        status: "succeeded",
+        shellClass: "test",
+        shellExitCode: 0,
+        shellTimedOut: 0,
+      }),
+      event("s1", "r1", "agent.step", {
+        step: 2,
+        inputTokens: 500,
+        outputTokens: 20,
+        cachedInputTokens: 300,
+        reasoningTokens: 0,
+        toolCalls: 0,
+      }),
+      event("s1", "r1", "run.finished", {
+        durationMs: 1000,
+        inputTokens: 600,
+        outputTokens: 30,
+        cachedInputTokens: 300,
+        reasoningTokens: 4,
+        steps: 2,
+        toolCalls: 1,
+      }),
+    ];
+    const audit = turnAuditsFromRunEvents(events)[0]!.audit;
+    const llm = audit.events.filter((item) => item.kind === "llm");
+    // One llm event per step, not a single turn-level sum.
+    expect(llm).toHaveLength(2);
+    expect(llm[0]?.facts).toMatchObject({
+      usage: { inputTokens: 100, cacheReadTokens: 0, reasoningTokens: 4 },
+      requestedTools: true,
+    });
+    expect(llm[1]?.facts).toMatchObject({
+      usage: { inputTokens: 500, cacheReadTokens: 300, reasoningTokens: 0 },
+      requestedTools: false,
+    });
+    // The command is classified without keeping its text.
+    const shell = audit.events
+      .filter((item) => item.kind === "tool")
+      .find((item) => item.facts.type === "tool")?.facts as
+      | { shell?: { class: string; exitCode: number | null; timedOut: boolean } }
+      | undefined;
+    expect(shell?.shell).toEqual({
+      class: "test",
+      exitCode: 0,
+      timedOut: false,
+    });
+  });
+
   it("keeps the database beside history only for a trusted project", () => {
     expect(
       supervisorDatabasePath(join("p", ".nexa", "data", "history.db"), true),

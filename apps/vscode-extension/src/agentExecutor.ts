@@ -18,6 +18,12 @@ import {
   type ToolOperation,
   type ValidatedToolCall,
 } from "@nexa-harness/runtime";
+import {
+  classifyCommand,
+  compilePatterns,
+  DEFAULT_VERIFICATION_PATTERNS,
+  type ShellClass,
+} from "@nexa-commons/sdk/supervisor";
 import type { ApprovalBroker } from "./approvals.js";
 import { type ApprovalOutcome } from "./approvals.js";
 import {
@@ -29,6 +35,9 @@ import type { CommandResult } from "./commandRunner.js";
 import type { Logger } from "./logging.js";
 import type { ScriptToolPort } from "./scriptRunner.js";
 import type { StoredRunEvent } from "./sessionStore.js";
+
+/** Shell-class patterns compiled once; content-free classification of commands. */
+const SHELL_PATTERNS = compilePatterns(DEFAULT_VERIFICATION_PATTERNS);
 
 export interface PendingApprovalContext {
   readonly change?: StagedChange;
@@ -211,9 +220,14 @@ export class AgentToolHost implements AgentToolExecutor {
       auditDecision: string,
       outcome: AgentToolOutcome,
       detail?: string,
+      shell?: {
+        readonly class: ShellClass;
+        readonly exitCode: number | null;
+        readonly timedOut: boolean;
+      },
     ): AgentToolOutcome => {
       activity(status, detail === undefined ? {} : { detail });
-      this.#audit(call, auditDecision, status, outcome.content);
+      this.#audit(call, auditDecision, status, outcome.content, shell);
       if (status === "succeeded") operation.complete();
       else if (status === "failed") operation.fail(`tool.${call.name}.failed`);
       else operation.cancel({ reason: status });
@@ -304,6 +318,11 @@ export class AgentToolHost implements AgentToolExecutor {
             content,
           },
           summary,
+          {
+            class: classifyCommand(command, SHELL_PATTERNS),
+            exitCode: result.exitCode,
+            timedOut: result.timedOut,
+          },
         );
       }
 
@@ -683,6 +702,11 @@ export class AgentToolHost implements AgentToolExecutor {
     decision: string,
     status: string,
     content: string,
+    shell?: {
+      readonly class: ShellClass;
+      readonly exitCode: number | null;
+      readonly timedOut: boolean;
+    },
   ): void {
     this.#ports.audit({
       type: "tool.decision",
@@ -697,6 +721,16 @@ export class AgentToolHost implements AgentToolExecutor {
       argsHash: fnv1a64(stableJson(call.args)),
       resultHash: fnv1a64(content),
       resultChars: content.length,
+      // Content-free command classification; the command string is never kept.
+      ...(shell === undefined
+        ? {}
+        : {
+            shellClass: shell.class,
+            ...(shell.exitCode === null
+              ? {}
+              : { shellExitCode: shell.exitCode }),
+            shellTimedOut: shell.timedOut,
+          }),
     });
   }
 }

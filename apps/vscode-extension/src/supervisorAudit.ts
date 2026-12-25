@@ -3,6 +3,7 @@ import type {
   Analysis,
   AnalystRoute,
   AuditEvent,
+  ShellClass,
   ToolFailureKind,
   TurnAudit,
 } from "@nexa-commons/sdk/supervisor";
@@ -200,6 +201,21 @@ const FAILURES: Readonly<Record<string, ToolFailureKind>> = {
   failed: "error",
 };
 
+const SHELL_CLASSES: ReadonlySet<string> = new Set([
+  "test",
+  "build",
+  "lint",
+  "typecheck",
+  "other",
+]);
+
+/** Validates a persisted shell class; anything unknown is treated as absent. */
+function shellClassOf(value: unknown): ShellClass | undefined {
+  return typeof value === "string" && SHELL_CLASSES.has(value)
+    ? (value as ShellClass)
+    : undefined;
+}
+
 /** Decisions that mean the user was asked; `allow` and `deny` never ask. */
 const UNPROMPTED = new Set(["allow", "deny"]);
 
@@ -270,6 +286,7 @@ function auditOf(records: readonly StoredEvent[]): TurnAudit | undefined {
       callId;
     const resultHash =
       stringOf(record.metadata["resultHash"]) ?? callId;
+    const shellClass = shellClassOf(record.metadata["shellClass"]);
     events.push({
       localId: `s${record.sequence}`,
       kind: "tool",
@@ -285,32 +302,75 @@ function auditOf(records: readonly StoredEvent[]): TurnAudit | undefined {
         resultBytes: numberOf(record.metadata["resultChars"]) ?? 0,
         spilled: false,
         ...(failure === undefined ? {} : { failure }),
+        ...(shellClass === undefined
+          ? {}
+          : {
+              shell: {
+                class: shellClass,
+                exitCode: numberOf(record.metadata["shellExitCode"]) ?? null,
+                timedOut: numberOf(record.metadata["shellTimedOut"]) === 1,
+              },
+            }),
       },
     });
   }
   const endName = END_NAMES[end.type] ?? "stopped";
-  events.push({
-    localId: `s${end.sequence}-llm`,
-    kind: "llm",
-    name: "chat",
-    turn: 1,
-    time: endedAt,
-    ok: endName !== "error",
-    facts: {
-      type: "llm",
-      provider,
-      usage: {
-        inputTokens: numberOf(meta["inputTokens"]) ?? 0,
-        outputTokens: numberOf(meta["outputTokens"]) ?? 0,
-        cacheReadTokens: numberOf(meta["cachedInputTokens"]) ?? 0,
-        cacheWriteTokens: 0,
-        reasoningTokens: numberOf(meta["reasoningTokens"]) ?? 0,
+  const stepRecords = records.filter((record) => record.type === "agent.step");
+  if (stepRecords.length > 0) {
+    // One `llm` event per model request, so cache-hit and reasoning ratios are
+    // per-request and `llm.calls` equals the true step count (unblocks
+    // `runaway-turn`). Content-free: sizes only.
+    stepRecords.forEach((step, index) => {
+      const stepMeta = step.metadata;
+      events.push({
+        localId: `s${step.sequence}-llm`,
+        kind: "llm",
+        name: "chat",
+        turn: 1,
+        time: timeOf(step),
+        ok: true,
+        facts: {
+          type: "llm",
+          provider,
+          usage: {
+            inputTokens: numberOf(stepMeta["inputTokens"]) ?? 0,
+            outputTokens: numberOf(stepMeta["outputTokens"]) ?? 0,
+            cacheReadTokens: numberOf(stepMeta["cachedInputTokens"]) ?? 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: numberOf(stepMeta["reasoningTokens"]) ?? 0,
+          },
+          interrupted:
+            endName === "cancelled" && index === stepRecords.length - 1,
+          requestedTools: (numberOf(stepMeta["toolCalls"]) ?? 0) > 0,
+          claims: [],
+        },
+      });
+    });
+  } else {
+    // Ask/Plan, or a record predating per-step capture: one turn-level sum.
+    events.push({
+      localId: `s${end.sequence}-llm`,
+      kind: "llm",
+      name: "chat",
+      turn: 1,
+      time: endedAt,
+      ok: endName !== "error",
+      facts: {
+        type: "llm",
+        provider,
+        usage: {
+          inputTokens: numberOf(meta["inputTokens"]) ?? 0,
+          outputTokens: numberOf(meta["outputTokens"]) ?? 0,
+          cacheReadTokens: numberOf(meta["cachedInputTokens"]) ?? 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: numberOf(meta["reasoningTokens"]) ?? 0,
+        },
+        interrupted: endName === "cancelled",
+        requestedTools: events.some((event) => event.kind === "tool"),
+        claims: [],
       },
-      interrupted: endName === "cancelled",
-      requestedTools: events.some((event) => event.kind === "tool"),
-      claims: [],
-    },
-  });
+    });
+  }
   const errorCode = stringOf(meta["errorCode"]);
   events.push({
     localId: `s${end.sequence}`,

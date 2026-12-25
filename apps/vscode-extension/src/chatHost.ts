@@ -215,7 +215,13 @@ interface ObserverBridge {
 
 type TerminalRunEvent = Extract<
   StoredRunEvent,
-  { readonly type: "run.cancelled" | "run.failed" | "tool.decision" }
+  {
+    readonly type:
+      | "run.cancelled"
+      | "run.failed"
+      | "tool.decision"
+      | "agent.step";
+  }
 >;
 
 export class ChatHost implements WebviewViewProvider {
@@ -2300,7 +2306,25 @@ export class ChatHost implements WebviewViewProvider {
           },
           repeatReadLimit: settings.context.repeatReadLimit,
           onChunk: (chunk) => consume(chunk, true),
-          onStep: (record) =>
+          onStep: (record) => {
+            this.#appendRunEventIfPossible({
+              type: "agent.step",
+              runId: activeTurn.id,
+              step: record.step,
+              ...(record.inputTokens === undefined
+                ? {}
+                : { inputTokens: record.inputTokens }),
+              ...(record.outputTokens === undefined
+                ? {}
+                : { outputTokens: record.outputTokens }),
+              ...(record.cachedInputTokens === undefined
+                ? {}
+                : { cachedInputTokens: record.cachedInputTokens }),
+              ...(record.reasoningTokens === undefined
+                ? {}
+                : { reasoningTokens: record.reasoningTokens }),
+              toolCalls: record.toolCalls,
+            });
             this.#llmLogger.log("trace", "agent.step.finished", {
               steps: record.step,
               durationMs: record.durationMs,
@@ -2316,7 +2340,11 @@ export class ChatHost implements WebviewViewProvider {
               ...(record.cachedInputTokens === undefined
                 ? {}
                 : { cachedInputTokens: record.cachedInputTokens }),
-            }),
+              ...(record.reasoningTokens === undefined
+                ? {}
+                : { reasoningTokens: record.reasoningTokens }),
+            });
+          },
           onInvalidCall: (_call, reason) =>
             this.#toolLogger.log("warn", "agent.tool.invalid", {
               errorCode:

@@ -183,6 +183,33 @@ export const HARNESS_PREFERENCE_DESCRIPTORS: readonly HarnessPreferenceDescripto
       spec: num(0, 50, 3),
     },
     {
+      key: "context.commandHeadChars",
+      section: "context",
+      field: "commandHeadChars",
+      label: "Command output head (chars)",
+      description:
+        "Characters kept from the start of a run_command result before its middle is elided.",
+      spec: num(100, 500_000, 48_000),
+    },
+    {
+      key: "context.commandTailChars",
+      section: "context",
+      field: "commandTailChars",
+      label: "Command output tail (chars)",
+      description:
+        "Characters kept from the end of a run_command result, where build and test summaries appear.",
+      spec: num(0, 100_000, 16_000),
+    },
+    {
+      key: "context.commandTimeoutSeconds",
+      section: "context",
+      field: "commandTimeoutSeconds",
+      label: "Command timeout (seconds)",
+      description:
+        "Wall-clock seconds before a run_command is stopped. The command runs in PowerShell on Windows; its process tree is killed at the limit.",
+      spec: num(5, 600, 120),
+    },
+    {
       key: "budget.maxTurnSeconds",
       section: "budget",
       field: "maxTurnSeconds",

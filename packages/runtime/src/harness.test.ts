@@ -10,6 +10,7 @@ import {
   describeHarnessPreferences,
   harnessPublisherFields,
   harnessUserFields,
+  HARNESS_PREFERENCE_KEYS,
   resolveHarnessSettings,
 } from "./harnessSettings.js";
 
@@ -117,6 +118,36 @@ describe("harness preferences", () => {
     expect(() =>
       applyHarnessPreference({}, "context.autoCompact", 1 as never),
     ).toThrow();
+  });
+
+  it("gives every preference key a descriptor and a finite resolved value", () => {
+    // A key listed in HARNESS_PREFERENCE_KEYS without a descriptor resolves to
+    // undefined. For a number that becomes NaN downstream (e.g. a command
+    // timeout of NaN fires setTimeout immediately), so every key must be described.
+    const views = new Map(
+      describeHarnessPreferences({}, {}).map((view) => [view.key, view]),
+    );
+    for (const key of HARNESS_PREFERENCE_KEYS) {
+      expect(views.get(key), `missing descriptor for ${key}`).toBeDefined();
+      expect(views.get(key)?.value).toBeDefined();
+    }
+    const settings = resolveHarnessSettings({}, {});
+    expect(settings.context.commandTimeoutSeconds).toBe(120);
+    expect(settings.context.commandHeadChars).toBe(48_000);
+    expect(settings.context.commandTailChars).toBe(16_000);
+    for (const section of [
+      settings.context,
+      settings.budget,
+      settings.memory,
+      settings.mcp,
+      settings.knowledge,
+      settings.supervisor,
+    ]) {
+      for (const [field, value] of Object.entries(section)) {
+        if (typeof value === "number")
+          expect(Number.isFinite(value), `${field} is not finite`).toBe(true);
+      }
+    }
   });
 });
 

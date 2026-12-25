@@ -137,6 +137,9 @@ export const EVENT_PAYLOAD_KEYS = [
   "elapsedMs",
   "target",
   "projectId",
+  "steps",
+  "toolCalls",
+  "segment",
 ] as const;
 export type EventPayloadKey = (typeof EVENT_PAYLOAD_KEYS)[number];
 
@@ -235,6 +238,8 @@ export const LOG_FIELD_KEYS = [
   "failed",
   "elapsedMs",
   "projectId",
+  "toolCalls",
+  "segment",
 ] as const;
 export type LogFieldKey = (typeof LOG_FIELD_KEYS)[number];
 const LOG_ID_FIELDS = new Set<string>([
@@ -264,6 +269,9 @@ const LOG_COUNT_FIELDS = new Set<string>([
   "unchanged",
   "failed",
   "elapsedMs",
+  "toolCalls",
+  "segment",
+  "bytes",
 ]);
 
 export type LogFields = Partial<
@@ -289,7 +297,10 @@ export type LogFields = Partial<
       | "updated"
       | "unchanged"
       | "failed"
-      | "elapsedMs",
+      | "elapsedMs"
+      | "toolCalls"
+      | "segment"
+      | "bytes",
       number
     > &
     Record<

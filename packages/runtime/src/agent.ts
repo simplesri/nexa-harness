@@ -227,7 +227,7 @@ const DESCRIPTIONS: Readonly<
   skill: {
     operation: "read",
     description:
-      "List enabled skills or read one skill's guidance on demand. This tool does not run scripts.",
+      "List enabled skills with their short descriptions, or read one skill's guidance on demand. This tool does not run scripts.",
   },
   create_file: {
     operation: "create",
@@ -396,6 +396,21 @@ export interface AgentLoopOptions {
   readonly governor?: ResourceGovernor;
   readonly onChunk?: (chunk: ModelChunk) => void;
   readonly onInvalidCall?: (call: ToolCall, reason: string) => void;
+  /** Called once per model request with sizes and usage only, never content. */
+  readonly onStep?: (record: AgentStepRecord) => void;
+}
+
+export interface AgentStepRecord {
+  readonly step: number;
+  /** Model request plus its tool batch. */
+  readonly durationMs: number;
+  readonly toolCalls: number;
+  /** Characters of tool results added to the conversation by this step. */
+  readonly resultChars: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly elidedResults: number;
 }
 
 export interface AgentLoopUsage {
@@ -466,6 +481,24 @@ export async function runAgentLoop(
     if (exhausted !== undefined) return stopForBudget(step - 1, exhausted);
     let stepText = "";
     let reportedUsage = false;
+    const stepStartedAt = Date.now();
+    const stepUsage: {
+      inputTokens?: number;
+      outputTokens?: number;
+      cachedInputTokens?: number;
+    } = {};
+    let resultChars = 0;
+    let stepCalls = 0;
+    const reportStep = (): void => {
+      options.onStep?.({
+        step,
+        durationMs: Date.now() - stepStartedAt,
+        toolCalls: stepCalls,
+        resultChars,
+        ...stepUsage,
+        elidedResults: conversation.elidedResults?.() ?? 0,
+      });
+    };
     const iterator = conversation.step({ signal: options.signal });
     let next = await iterator.next();
     while (next.done !== true) {
@@ -481,6 +514,15 @@ export async function runAgentLoop(
           input,
         );
         governor?.recordTokens(input + (chunk.usage.outputTokens ?? 0));
+        for (const key of [
+          "inputTokens",
+          "outputTokens",
+          "cachedInputTokens",
+        ] as const) {
+          const value = chunk.usage[key];
+          if (value !== undefined)
+            stepUsage[key] = (stepUsage[key] ?? 0) + value;
+        }
       }
       if (chunk.text !== undefined) {
         const prefix =
@@ -498,6 +540,7 @@ export async function runAgentLoop(
     if (stepText.length > 0) parts.push(stepText);
     const calls = next.value;
     if (calls.length === 0) {
+      reportStep();
       return {
         text: parts.join("\n\n"),
         steps: step,
@@ -510,19 +553,22 @@ export async function runAgentLoop(
     for (const call of calls) {
       abortIfNeeded(options.signal);
       const reservation = governor?.reserveToolCall();
-      if (reservation?.ok === false)
+      if (reservation?.ok === false) {
+        reportStep();
         return stopForBudget(step, reservation.resource);
+      }
       toolCalls += 1;
+      stepCalls += 1;
       try {
-        results.push({
-          callId: call.id,
-          content: bounded(await executeCall(call, options)),
-        });
+        const content = bounded(await executeCall(call, options));
+        resultChars += content.length;
+        results.push({ callId: call.id, content });
       } finally {
         if (reservation?.ok === true) reservation.lease.release();
       }
     }
     conversation.addToolResults(results);
+    reportStep();
   }
   return {
     text: parts.join("\n\n"),

@@ -107,8 +107,9 @@ describe("log routing", () => {
         prompt: "secret",
         durationMs: -1,
         runId: "x",
+        bytes: 1_024,
       }),
-    ).toEqual({ errorCode: "net.timeout" });
+    ).toEqual({ errorCode: "net.timeout", bytes: 1_024 });
   });
 });
 

@@ -1446,6 +1446,30 @@ code.mcp-detail {
 .knowledge-dialog p {
   margin: 4px 0;
 }
+.knowledge-continue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nexa-border);
+}
+.knowledge-continue > p {
+  flex: 1 1 100%;
+}
+.knowledge-continue-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85em;
+}
+.knowledge-continue-steps input {
+  width: 7em;
+}
+.knowledge-progress .reasoning {
+  margin-top: 8px;
+}
 .knowledge-progress-bar {
   position: relative;
   height: 6px;
@@ -1464,11 +1488,20 @@ code.mcp-detail {
   animation: knowledge-indeterminate 1.2s ease-in-out infinite;
 }
 @keyframes knowledge-indeterminate {
-  0% { left: -35%; }
-  100% { left: 100%; }
+  0% {
+    left: -35%;
+  }
+  100% {
+    left: 100%;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .knowledge-progress-bar span { animation: none; left: 0; width: 100%; opacity: 0.6; }
+  .knowledge-progress-bar span {
+    animation: none;
+    left: 0;
+    width: 100%;
+    opacity: 0.6;
+  }
 }
 .knowledge-toolbar .history-search {
   flex: 1 1 160px;

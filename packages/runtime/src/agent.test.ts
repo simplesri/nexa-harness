@@ -61,6 +61,47 @@ function executor(
 }
 
 describe("runAgentLoop", () => {
+  it("reports each model request with per-step usage and result sizes only", async () => {
+    const conversation = scripted([
+      {
+        chunks: [
+          { text: "secret-canary" },
+          { usage: { inputTokens: 100, outputTokens: 5 } },
+        ],
+        calls: [
+          { id: "c1", name: "read_file", args: { path: "a.ts" } },
+          { id: "c2", name: "read_file", args: { path: "b.ts" } },
+        ],
+      },
+      { chunks: [{ text: "Done." }], calls: [] },
+    ]);
+    const records: unknown[] = [];
+    await runAgentLoop(conversation, {
+      executor: executor(() => ({ status: "succeeded", content: "12345" })),
+      signal: new AbortController().signal,
+      onStep: (record) => records.push({ ...record, durationMs: 0 }),
+    });
+    expect(records).toEqual([
+      {
+        step: 1,
+        durationMs: 0,
+        toolCalls: 2,
+        resultChars: 10,
+        inputTokens: 100,
+        outputTokens: 5,
+        elidedResults: 0,
+      },
+      {
+        step: 2,
+        durationMs: 0,
+        toolCalls: 0,
+        resultChars: 0,
+        elidedResults: 0,
+      },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("secret-canary");
+  });
+
   it("executes validated tool calls and returns tool results until the model finishes", async () => {
     const conversation = scripted([
       {

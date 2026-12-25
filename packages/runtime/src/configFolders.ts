@@ -273,7 +273,12 @@ export function resolveSkills(input: {
 }
 
 /** Availability conditions a harness prompt source may declare. */
-export const PROMPT_CONDITIONS = ["always", "agent", "browser-tools"] as const;
+export const PROMPT_CONDITIONS = [
+  "always",
+  "agent",
+  "browser-tools",
+  "knowledge",
+] as const;
 export type PromptCondition = (typeof PROMPT_CONDITIONS)[number];
 
 /** One merged prompt source, without its body. */

@@ -9,12 +9,26 @@ import {
 } from "@nexa-harness/runtime";
 import type { PromptVariableName } from "./configFolderLoader.js";
 
+/**
+ * Drops the always-on knowledge routing prompt. A discovery run has no
+ * `skill` tool and injects its own skill, so it composes without this source.
+ */
+export function withoutKnowledgeRoutingPrompt(
+  sources: readonly MergedPromptSource[],
+): MergedPromptSource[] {
+  return sources.filter(
+    (source) => source.id !== "knowledge" && source.enabled !== "knowledge",
+  );
+}
+
 export interface PromptContext {
   readonly mode: AgentMode;
   readonly platform: NodeJS.Platform;
   readonly workspaceRoot: string | undefined;
   /** A connected MCP server exposes `browser_*` tools (Agent mode only). */
   readonly browserTools: boolean;
+  /** OKF knowledge tools are offered this turn (Agent mode only). */
+  readonly knowledgeTools?: boolean;
   readonly date?: Date;
   /** The active "System Prompt Versions" text; appended verbatim after the sources. */
   readonly customPrompt?: string;
@@ -50,7 +64,8 @@ export function composeSystemPrompt(
   const conditionHolds = (condition: string): boolean =>
     condition === "always" ||
     (condition === "agent" && agent) ||
-    (condition === "browser-tools" && agent && context.browserTools);
+    (condition === "browser-tools" && agent && context.browserTools) ||
+    (condition === "knowledge" && agent && context.knowledgeTools === true);
   const disabled = new Set(
     toggles.filter(({ enabled }) => !enabled).map(({ id }) => id),
   );

@@ -3,6 +3,8 @@
 **Status:** Phases 0–5 have implementation checkpoints; live acceptance remains open.  
 **Basis:** [NexaRuntime architecture](../DESIGN/ARCHITECTURE/NexaRuntime-Final-Architecture-Design.md) and product decisions confirmed during discovery on December 21, 2026.
 
+**Focused follow-up:** [Token efficiency and runaway-turn protection](Nexa-Token-Efficiency-and-Runaway-Turn-Roadmap.md) records the current audit, offline baseline and phased acceptance checks.
+
 ## 1. Product and architectural decisions
 
 - One repository contains a Windows-first VS Code coding assistant, a reusable application-independent TypeScript/Node.js harness, and any needed Node worker or sidecar code. The extension is the first consumer. Agent Nexus integration is not a prerequisite.

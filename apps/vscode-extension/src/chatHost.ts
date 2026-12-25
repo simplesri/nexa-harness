@@ -165,6 +165,7 @@ const PROMPT_CONDITION_LABELS: Readonly<Record<string, string>> = {
   always: "Every mode",
   agent: "Agent mode",
   "browser-tools": "Agent mode with browser tools",
+  knowledge: "Agent mode with knowledge tools",
 };
 
 export type InitialScreen =
@@ -1417,6 +1418,25 @@ export class ChatHost implements WebviewViewProvider {
           const outcome = await this.#knowledgeDiscovery.start(
             message.mode,
             message.target,
+            {
+              ...(message.budgetMode === undefined
+                ? {}
+                : { budgetMode: message.budgetMode }),
+              ...(message.continuation === undefined
+                ? {}
+                : {
+                    continuation: {
+                      ...(message.continuation.extraSteps === undefined
+                        ? {}
+                        : { extraSteps: message.continuation.extraSteps }),
+                      ...(message.continuation.untilComplete === undefined
+                        ? {}
+                        : {
+                            untilComplete: message.continuation.untilComplete,
+                          }),
+                    },
+                  }),
+            },
           );
           if (!outcome.ok && outcome.message !== undefined)
             await this.#post(webview, {
@@ -1429,7 +1449,7 @@ export class ChatHost implements WebviewViewProvider {
           await this.#knowledgeDiscovery.cancel();
           return;
         case "knowledge.discovery.status": {
-          const status = this.#knowledgeDiscovery.status();
+          const status = await this.#knowledgeDiscovery.status();
           await this.#post(webview, {
             type: "knowledge.discovery.status.result",
             requestId: message.requestId,
@@ -1814,6 +1834,10 @@ export class ChatHost implements WebviewViewProvider {
           mode === "agent" &&
           decidePermission(permissionPreset, "mcp", new Set()) !== "deny" &&
           this.#mcp.hasBrowserTools(),
+        knowledgeTools:
+          mode === "agent" &&
+          turnSettings.knowledge.enabled &&
+          decidePermission(permissionPreset, "read", new Set()) !== "deny",
       },
     );
 
@@ -2198,7 +2222,13 @@ export class ChatHost implements WebviewViewProvider {
                   );
                   if (id === undefined)
                     return JSON.stringify(
-                      activeSkills.map(({ id, name }) => ({ id, name })),
+                      activeSkills.map(({ id, name, description }) => ({
+                        id,
+                        name,
+                        ...(description === undefined
+                          ? {}
+                          : { description: description.slice(0, 500) }),
+                      })),
                     );
                   const entry = activeSkills.find(
                     (candidate) => candidate.id === id,
@@ -2226,6 +2256,23 @@ export class ChatHost implements WebviewViewProvider {
           maxSteps: settings.budget.maxAgentSteps,
           governor,
           onChunk: (chunk) => consume(chunk, true),
+          onStep: (record) =>
+            this.#llmLogger.log("trace", "agent.step.finished", {
+              steps: record.step,
+              durationMs: record.durationMs,
+              toolCalls: record.toolCalls,
+              bytes: record.resultChars,
+              elidedCount: record.elidedResults,
+              ...(record.inputTokens === undefined
+                ? {}
+                : { inputTokens: record.inputTokens }),
+              ...(record.outputTokens === undefined
+                ? {}
+                : { outputTokens: record.outputTokens }),
+              ...(record.cachedInputTokens === undefined
+                ? {}
+                : { cachedInputTokens: record.cachedInputTokens }),
+            }),
           onInvalidCall: (_call, reason) =>
             this.#toolLogger.log("warn", "agent.tool.invalid", {
               errorCode:
@@ -3234,6 +3281,7 @@ export class ChatHost implements WebviewViewProvider {
               platform: process.platform,
               workspaceRoot: this.#projectScope.root,
               browserTools: this.#mcp.hasBrowserTools(),
+              knowledgeTools: snapshot.settings.knowledge.enabled,
               customPrompt: activeVersion?.text ?? "",
             },
           );

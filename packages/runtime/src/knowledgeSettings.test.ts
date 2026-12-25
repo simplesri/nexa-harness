@@ -19,6 +19,10 @@ describe("knowledge discovery settings", () => {
     expect(settings.knowledge.discoveryAnalyzeTechnical).toBe(true);
     expect(settings.knowledge.discoveryAnalyzeDomain).toBe(true);
     expect(settings.knowledge.discoveryAllowConcurrentRuns).toBe(false);
+    expect(settings.knowledge.discoveryMaxAgentSteps).toBe(150);
+    expect(settings.knowledge.discoveryMaxToolCalls).toBe(400);
+    expect(settings.knowledge.discoveryMaxTurnTokens).toBe(12_000_000);
+    expect(settings.knowledge.discoveryMaxTurnSeconds).toBe(14_400);
     expect(settings.knowledge.uiEnabled).toBe(true);
     expect(settings.knowledge.uiDefaultScope).toBe("project");
     expect(settings.knowledge.uiShowProgress).toBe(true);
@@ -31,24 +35,19 @@ describe("knowledge discovery settings", () => {
     );
     expect(settings.knowledge.discoveryDefaultMode).toBe("refresh");
     expect(
-      validateHarnessPreference(
-        "knowledge.discoveryDefaultMode",
-        "targeted",
-      ),
+      validateHarnessPreference("knowledge.discoveryDefaultMode", "targeted"),
     ).toBe("targeted");
     expect(() =>
-      validateHarnessPreference(
-        "knowledge.discoveryDefaultMode",
-        "everything",
-      ),
+      validateHarnessPreference("knowledge.discoveryDefaultMode", "everything"),
     ).toThrow();
     expect(
       harnessUserFields.knowledge.safeParse({ discoveryDefaultMode: "refresh" })
         .success,
     ).toBe(true);
     expect(
-      harnessPublisherFields.knowledge.safeParse({ discoveryDefaultMode: "other" })
-        .success,
+      harnessPublisherFields.knowledge.safeParse({
+        discoveryDefaultMode: "other",
+      }).success,
     ).toBe(false);
     expect(
       harnessUserFields.knowledge.safeParse({ uiDefaultScope: "user" }).success,
@@ -82,6 +81,9 @@ describe("knowledge discovery settings", () => {
       "projectId",
       "target",
       "source",
+      "steps",
+      "toolCalls",
+      "segment",
     ]) {
       expect(EVENT_PAYLOAD_KEYS).toContain(key);
     }

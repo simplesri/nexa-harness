@@ -1,6 +1,9 @@
 import type { MergedPromptSource } from "@nexa-commons/sdk/resources";
 import { describe, expect, it } from "vitest";
-import { composeSystemPrompt } from "./systemPrompt.js";
+import {
+  composeSystemPrompt,
+  withoutKnowledgeRoutingPrompt,
+} from "./systemPrompt.js";
 
 function source(
   id: string,
@@ -26,6 +29,7 @@ const sources = [
   source("env", 1, "always", ["Shell: {{shellName}}.{{shellNote}}"]),
   source("policy", 3, "agent", ["Agent policy."]),
   source("browser", 20, "browser-tools", ["Use the browser."]),
+  source("knowledge", 30, "knowledge", ["Load knowledge skills on demand."]),
 ];
 
 describe("composeSystemPrompt", () => {
@@ -64,6 +68,53 @@ describe("composeSystemPrompt", () => {
     expect(toggledOff).toContain("You are Nexa");
     expect(toggledOff).not.toContain("Agent policy.");
     expect(toggledOff).not.toContain("Use the browser.");
+  });
+
+  it("renders the knowledge routing prompt only with knowledge tools in agent mode", () => {
+    const base = {
+      platform: "win32" as const,
+      workspaceRoot: "C:\\repo",
+    };
+    expect(
+      composeSystemPrompt(sources, [], {
+        ...base,
+        mode: "agent",
+        browserTools: false,
+      }),
+    ).not.toContain("Load knowledge skills on demand.");
+    expect(
+      composeSystemPrompt(sources, [], {
+        ...base,
+        mode: "agent",
+        browserTools: false,
+        knowledgeTools: false,
+      }),
+    ).not.toContain("Load knowledge skills on demand.");
+    expect(
+      composeSystemPrompt(sources, [], {
+        ...base,
+        mode: "ask",
+        browserTools: false,
+        knowledgeTools: true,
+      }),
+    ).not.toContain("Load knowledge skills on demand.");
+    const agent = composeSystemPrompt(sources, [], {
+      ...base,
+      mode: "agent",
+      browserTools: false,
+      knowledgeTools: true,
+    });
+    expect(agent).toContain("Load knowledge skills on demand.");
+  });
+
+  it("drops the knowledge routing prompt from sources used by discovery", () => {
+    const stripped = withoutKnowledgeRoutingPrompt(sources);
+    expect(stripped.map(({ id }) => id)).toEqual([
+      "persona",
+      "env",
+      "policy",
+      "browser",
+    ]);
   });
 
   it("appends the active authored version after the sources, unrendered", () => {

@@ -67,6 +67,10 @@ export const HARNESS_PREFERENCE_KEYS = [
   "knowledge.discoveryIncludeSourceReferences",
   "knowledge.discoveryUpdateExistingKnowledge",
   "knowledge.discoveryAllowConcurrentRuns",
+  "knowledge.discoveryMaxAgentSteps",
+  "knowledge.discoveryMaxToolCalls",
+  "knowledge.discoveryMaxTurnTokens",
+  "knowledge.discoveryMaxTurnSeconds",
   "knowledge.uiEnabled",
   "knowledge.uiDefaultScope",
   "knowledge.uiShowFullViewAction",
@@ -311,6 +315,42 @@ export const HARNESS_PREFERENCE_DESCRIPTORS: readonly HarnessPreferenceDescripto
       spec: { kind: "boolean", default: false },
     },
     {
+      key: "knowledge.discoveryMaxAgentSteps",
+      section: "knowledge",
+      field: "discoveryMaxAgentSteps",
+      label: "Discovery agent steps",
+      description:
+        "Dedicated model-round limit for Project Knowledge Discovery. Used only by discovery runs; regular Agent turns keep their own step limit.",
+      spec: num(1, 1_000, 150),
+    },
+    {
+      key: "knowledge.discoveryMaxToolCalls",
+      section: "knowledge",
+      field: "discoveryMaxToolCalls",
+      label: "Discovery tool calls",
+      description:
+        "Dedicated tool-call limit for Project Knowledge Discovery. Used only by discovery runs; regular Agent turns keep their own limit.",
+      spec: num(1, 5_000, 400),
+    },
+    {
+      key: "knowledge.discoveryMaxTurnTokens",
+      section: "knowledge",
+      field: "discoveryMaxTurnTokens",
+      label: "Discovery tokens per run segment",
+      description:
+        "Dedicated provider-reported token limit for one Project Knowledge Discovery run segment. Regular Agent turn and chat budgets are unchanged.",
+      spec: num(10_000, 500_000_000, 12_000_000),
+    },
+    {
+      key: "knowledge.discoveryMaxTurnSeconds",
+      section: "knowledge",
+      field: "discoveryMaxTurnSeconds",
+      label: "Discovery time limit (seconds)",
+      description:
+        "Dedicated wall-clock limit for one Project Knowledge Discovery run segment. Regular Agent turn limits are unchanged.",
+      spec: num(30, 86_400, 14_400),
+    },
+    {
       key: "knowledge.uiEnabled",
       section: "knowledge",
       field: "uiEnabled",
@@ -426,6 +466,10 @@ export interface EffectiveHarnessSettings {
     readonly discoveryIncludeSourceReferences: boolean;
     readonly discoveryUpdateExistingKnowledge: boolean;
     readonly discoveryAllowConcurrentRuns: boolean;
+    readonly discoveryMaxAgentSteps: number;
+    readonly discoveryMaxToolCalls: number;
+    readonly discoveryMaxTurnTokens: number;
+    readonly discoveryMaxTurnSeconds: number;
     readonly uiEnabled: boolean;
     readonly uiDefaultScope: KnowledgeUiScopeSetting;
     readonly uiShowFullViewAction: boolean;
@@ -499,6 +543,10 @@ export function resolveHarnessSettings(
         "knowledge.discoveryUpdateExistingKnowledge",
       ),
       discoveryAllowConcurrentRuns: b("knowledge.discoveryAllowConcurrentRuns"),
+      discoveryMaxAgentSteps: n("knowledge.discoveryMaxAgentSteps"),
+      discoveryMaxToolCalls: n("knowledge.discoveryMaxToolCalls"),
+      discoveryMaxTurnTokens: n("knowledge.discoveryMaxTurnTokens"),
+      discoveryMaxTurnSeconds: n("knowledge.discoveryMaxTurnSeconds"),
       uiEnabled: b("knowledge.uiEnabled"),
       uiDefaultScope: s("knowledge.uiDefaultScope") as KnowledgeUiScopeSetting,
       uiShowFullViewAction: b("knowledge.uiShowFullViewAction"),

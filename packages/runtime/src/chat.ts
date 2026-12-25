@@ -58,6 +58,8 @@ export interface ToolCallingConversation {
     readonly signal: AbortSignal;
   }): AsyncGenerator<ModelChunk, readonly ToolCall[]>;
   addToolResults(results: readonly ToolResultMessage[]): void;
+  /** Appends a user instruction to the live history, e.g. a salvage pass. */
+  addUserMessage?(content: string): void;
   /** Number of earlier tool results replaced by an elision marker. */
   elidedResults?(): number;
 }
@@ -264,6 +266,25 @@ export function createLangChainModelFactory(): ModelFactory {
                 }),
               );
             }
+          },
+          addUserMessage(content) {
+            // A cancelled tool step can leave an AI tool-call message without
+            // its results; close those calls before adding the new instruction.
+            const last = history[history.length - 1];
+            if (
+              last instanceof AIMessage &&
+              (last.tool_calls?.length ?? 0) > 0
+            ) {
+              for (const call of last.tool_calls ?? []) {
+                history.push(
+                  new ToolMessage({
+                    content: "Interrupted before this tool call finished.",
+                    tool_call_id: call.id ?? "interrupted-call",
+                  }),
+                );
+              }
+            }
+            history.push(new HumanMessage(content));
           },
         };
       },

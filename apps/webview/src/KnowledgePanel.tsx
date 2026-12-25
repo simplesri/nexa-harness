@@ -8,6 +8,7 @@ import {
 import { send, subscribe } from "./bridge.js";
 import { KnowledgeEditor } from "./KnowledgeEditor.js";
 import { KnowledgePreview } from "./KnowledgePreview.js";
+import { ReasoningBlock } from "./TurnParts.js";
 import type { ConfigurationState } from "./types.js";
 
 const STARTER_TEMPLATE = `---
@@ -56,6 +57,27 @@ function preferenceValue(
   key: string,
 ): string | number | boolean | undefined {
   return config.preferences?.find((item) => item.key === key)?.value;
+}
+
+function numberPreference(
+  config: ConfigurationState,
+  key: string,
+  fallback: number,
+): number {
+  const value = preferenceValue(config, key);
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function formatNumber(value: number): string {
+  return value.toLocaleString("en-US");
+}
+
+function formatDurationSeconds(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3_600) return `${Math.round(seconds / 60)}m`;
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.round((seconds % 3_600) / 60);
+  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
 function elapsedLabel(ms: number): string {
@@ -137,9 +159,7 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
     "knowledge.discoveryDefaultMode",
   );
 
-  const [entries, setEntries] = useState<readonly KnowledgeListEntryView[]>(
-    [],
-  );
+  const [entries, setEntries] = useState<readonly KnowledgeListEntryView[]>([]);
   const [listLoading, setListLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [listError, setListError] = useState<string | undefined>();
@@ -180,6 +200,12 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
     "full",
   );
   const [dialogTarget, setDialogTarget] = useState("");
+  const [dialogBudget, setDialogBudget] = useState<"knowledge" | "standard">(
+    "knowledge",
+  );
+  const [continueSteps, setContinueSteps] = useState("50");
+  const [reasoning, setReasoning] = useState("");
+  const reasoningRunRef = useRef("");
 
   const listRequestRef = useRef("");
   const searchRequestRef = useRef("");
@@ -215,9 +241,42 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
           ? "refresh"
           : "full";
 
+  const dialogBudgetLabel =
+    dialogBudget === "knowledge"
+      ? {
+          steps: numberPreference(
+            config,
+            "knowledge.discoveryMaxAgentSteps",
+            150,
+          ),
+          toolCalls: numberPreference(
+            config,
+            "knowledge.discoveryMaxToolCalls",
+            400,
+          ),
+          tokens: numberPreference(
+            config,
+            "knowledge.discoveryMaxTurnTokens",
+            12_000_000,
+          ),
+          seconds: numberPreference(
+            config,
+            "knowledge.discoveryMaxTurnSeconds",
+            14_400,
+          ),
+        }
+      : {
+          steps: numberPreference(config, "budget.maxAgentSteps", 24),
+          toolCalls: numberPreference(config, "budget.maxToolCalls", 60),
+          tokens: numberPreference(config, "budget.maxTurnTokens", 2_000_000),
+          seconds: numberPreference(config, "budget.maxTurnSeconds", 1_800),
+        };
+
   function confirmDiscard(): boolean {
     if (!dirtyRef.current) return true;
-    return window.confirm("Discard unsaved changes to this knowledge document?");
+    return window.confirm(
+      "Discard unsaved changes to this knowledge document?",
+    );
   }
 
   function requestList(showRefreshing: boolean): void {
@@ -366,8 +425,24 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
       requestId,
       mode: dialogMode,
       ...(dialogMode === "targeted" ? { target: dialogTarget.trim() } : {}),
+      budgetMode: dialogBudget,
     });
     setDialogOpen(false);
+  }
+
+  function continueDiscovery(
+    continuation:
+      | { readonly extraSteps: number }
+      | { readonly untilComplete: true },
+  ): void {
+    if (discovery === undefined) return;
+    const requestId = crypto.randomUUID();
+    send({
+      type: "knowledge.discovery.start",
+      requestId,
+      mode: discovery.mode,
+      continuation,
+    });
   }
 
   function cancelDiscovery(): void {
@@ -528,14 +603,35 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
         }
         case "knowledge.discovery.state": {
           progressAtRef.current = Date.now();
+          if (reasoningRunRef.current !== event.progress.runId) {
+            reasoningRunRef.current = event.progress.runId;
+            setReasoning("");
+          }
           setDiscovery(event.progress);
           setDiscoveryActive(event.active);
           if (!event.active) requestList(false);
           return;
         }
+        case "knowledge.discovery.reasoning": {
+          if (
+            reasoningRunRef.current !== "" &&
+            reasoningRunRef.current !== event.runId
+          )
+            return;
+          reasoningRunRef.current = event.runId;
+          setReasoning((previous) => (previous + event.text).slice(-8_000));
+          return;
+        }
         case "knowledge.discovery.status.result": {
           if (event.requestId !== statusRequestRef.current) return;
           progressAtRef.current = Date.now();
+          if (
+            event.progress !== undefined &&
+            reasoningRunRef.current !== event.progress.runId
+          ) {
+            reasoningRunRef.current = event.progress.runId;
+            setReasoning("");
+          }
           setDiscovery(event.progress);
           setDiscoveryActive(event.active);
           return;
@@ -1002,6 +1098,7 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
   function renderDiscovery(): ReactElement | null {
     if (!showProgress || discovery === undefined) return null;
     const active = discoveryActive;
+    const cancelling = discovery.state === "cancelling";
     const elapsed =
       discovery.elapsedMs +
       (active ? Math.max(0, Date.now() - progressAtRef.current) : 0);
@@ -1010,6 +1107,16 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
       (discovery.state === "partial" ||
         discovery.state === "cancelled" ||
         discovery.state === "failed");
+    const canContinue = !active && discovery.continuable === true;
+    const parsedContinueSteps = Math.max(
+      1,
+      Math.min(1_000, Math.floor(Number(continueSteps) || 0)),
+    );
+    const usageParts: string[] = [];
+    if (discovery.inputTokens !== undefined)
+      usageParts.push(`${formatNumber(discovery.inputTokens)} in`);
+    if (discovery.outputTokens !== undefined)
+      usageParts.push(`${formatNumber(discovery.outputTokens)} out`);
     return (
       <section
         className="knowledge-progress"
@@ -1022,13 +1129,22 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
             {" · "}
             {MODE_LABELS[discovery.mode] ?? discovery.mode}
           </strong>
-          {active && (
+          {active && !cancelling && (
             <button
               type="button"
               className="text-button danger"
               onClick={cancelDiscovery}
             >
-              Cancel
+              Stop &amp; save findings
+            </button>
+          )}
+          {active && cancelling && (
+            <button
+              type="button"
+              className="text-button danger"
+              onClick={cancelDiscovery}
+            >
+              Stop saving
             </button>
           )}
           {canResume && (
@@ -1063,13 +1179,86 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
           {discovery.unchanged} · Failed {discovery.failed} ·{" "}
           {elapsedLabel(elapsed)}
         </p>
+        {usageParts.length > 0 && (
+          <p className="field-hint">
+            Tokens used: {usageParts.join(" / ")}
+            {discovery.maxTokens === undefined
+              ? ""
+              : ` (segment limit ${formatNumber(discovery.maxTokens)})`}
+          </p>
+        )}
+        {(discovery.steps !== undefined ||
+          discovery.maxSteps !== undefined ||
+          discovery.segment !== undefined) && (
+          <p className="field-hint">
+            {discovery.segment === undefined
+              ? ""
+              : `Segment ${discovery.segment} · `}
+            Steps {discovery.steps ?? 0}
+            {discovery.maxSteps === undefined
+              ? ""
+              : ` / ${formatNumber(discovery.maxSteps)}`}{" "}
+            · Tool calls {discovery.toolCalls ?? 0}
+            {discovery.maxToolCalls === undefined
+              ? ""
+              : ` / ${formatNumber(discovery.maxToolCalls)}`}
+            {discovery.budgetMode === "standard"
+              ? " · Regular Agent budget"
+              : " · Knowledge build budget"}
+          </p>
+        )}
         {discovery.message !== undefined && (
           <p className="field-hint">{discovery.message}</p>
         )}
+        {reasoning !== "" && (
+          <ReasoningBlock text={reasoning} streaming={active} />
+        )}
+        {canContinue && (
+          <div className="knowledge-continue">
+            <p className="field-hint">
+              A local continuation checkpoint is saved with what was already
+              scanned. Continue without rescanning:
+            </p>
+            <label className="knowledge-continue-steps">
+              Extra agent steps
+              <input
+                type="number"
+                min={1}
+                max={1_000}
+                value={continueSteps}
+                onChange={(event) =>
+                  setContinueSteps(event.currentTarget.value)
+                }
+              />
+            </label>
+            <button
+              type="button"
+              className="knowledge-primary"
+              disabled={!Number.isFinite(parsedContinueSteps)}
+              onClick={() =>
+                continueDiscovery({ extraSteps: parsedContinueSteps })
+              }
+            >
+              Continue +{formatNumber(parsedContinueSteps)} steps
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => continueDiscovery({ untilComplete: true })}
+            >
+              Continue until complete
+            </button>
+          </div>
+        )}
         {active && (
           <p className="field-hint">
-            This uses your configured model and can be cancelled at any time.
-            Progress resumes by running sync or targeted discovery again.
+            This uses your configured model and the{" "}
+            {discovery.budgetMode === "standard"
+              ? "regular Agent budget"
+              : "dedicated Knowledge build budget"}{" "}
+            for this run only; regular Agent budgets are unchanged. Progress
+            uses real tool results and measured tokens. Cancelling makes a short
+            bounded model call to save findings already examined.
           </p>
         )}
       </section>
@@ -1171,9 +1360,39 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
             {config.providerId === undefined || config.modelId === undefined
               ? ""
               : ` (${config.providerId} / ${config.modelId})`}
-            . It uses model tokens and time; you can cancel it while it runs.
+            . It uses model tokens and time; you can stop it while it runs.
             Notes are saved only to the active project&apos;s knowledge scope,
-            and application source is never modified.
+            and application source is never modified. Notes are saved as each
+            topic completes; when a run stops at a limit or you stop it, a
+            bounded model call saves findings from already-scanned material and
+            a local continuation checkpoint.
+          </p>
+          <label>
+            Budget for this run only
+            <select
+              value={dialogBudget}
+              onChange={(event) =>
+                setDialogBudget(
+                  event.currentTarget.value as "knowledge" | "standard",
+                )
+              }
+            >
+              <option value="knowledge">
+                Knowledge build (dedicated large limits)
+              </option>
+              <option value="standard">Regular Agent turn limits</option>
+            </select>
+          </label>
+          <p className="field-hint">
+            {dialogBudget === "knowledge"
+              ? "Knowledge build limits"
+              : "Regular Agent limits"}{" "}
+            for this run segment: {formatNumber(dialogBudgetLabel.steps)} agent
+            steps, {formatNumber(dialogBudgetLabel.toolCalls)} tool calls,{" "}
+            {formatNumber(dialogBudgetLabel.tokens)} tokens,{" "}
+            {formatDurationSeconds(dialogBudgetLabel.seconds)}. Dedicated
+            discovery limits live in Config › Knowledge; regular Agent budgets
+            are not changed.
           </p>
           <label>
             Mode

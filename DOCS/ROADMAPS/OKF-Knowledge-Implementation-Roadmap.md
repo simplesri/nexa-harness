@@ -5,6 +5,7 @@
 **Baseline design:** [OKF-Knowledge-Simplified-Design.md](../DESIGN/KNOWLEDGE/OKF-Knowledge-Simplified-Design.md)
 **Working branches:** `okf-initial` in all three repositories, pushed to `origin` (cut from the `config-synch` tip that is now on each `development` branch).
 **Canonical copy:** this document is canonical in `nexa-harness`; `nexa-commons` and Flex Chat carry short pointers to it.
+**Follow-up roadmap (25 December 2026):** [OKF-Intelligent-Knowledge-Curation-and-Retrieval-Roadmap.md](OKF-Intelligent-Knowledge-Curation-and-Retrieval-Roadmap.md) covers the curation/retrieval addendum, progressive-disclosure skill routing and Nexa Harness prompt gating.
 
 ---
 

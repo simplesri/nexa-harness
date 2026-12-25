@@ -489,6 +489,12 @@ export const KNOWLEDGE_DISCOVERY_STAGES = [
 ] as const;
 export type KnowledgeDiscoveryStageView =
   (typeof KNOWLEDGE_DISCOVERY_STAGES)[number];
+export const KNOWLEDGE_DISCOVERY_BUDGET_MODES = [
+  "knowledge",
+  "standard",
+] as const;
+export type KnowledgeDiscoveryBudgetModeView =
+  (typeof KNOWLEDGE_DISCOVERY_BUDGET_MODES)[number];
 export const KNOWLEDGE_SAVE_OUTCOMES = ["created", "updated", "no-op"] as const;
 export const MAX_KNOWLEDGE_PATH_CHARS = 1_024;
 export const MAX_KNOWLEDGE_CONTENT_CHARS = 200_000;
@@ -548,6 +554,17 @@ export const knowledgeDiscoveryProgressSchema = z
     failed: z.number().int().nonnegative().max(10_000),
     elapsedMs: z.number().int().nonnegative().max(86_400_000),
     message: z.string().max(500).optional(),
+    inputTokens: z.number().int().nonnegative().max(10_000_000_000).optional(),
+    outputTokens: z.number().int().nonnegative().max(10_000_000_000).optional(),
+    steps: z.number().int().nonnegative().max(1_000_000).optional(),
+    toolCalls: z.number().int().nonnegative().max(1_000_000).optional(),
+    segment: z.number().int().nonnegative().max(1_000).optional(),
+    budgetMode: z.enum(KNOWLEDGE_DISCOVERY_BUDGET_MODES).optional(),
+    maxSteps: z.number().int().nonnegative().max(1_000_000).optional(),
+    maxToolCalls: z.number().int().nonnegative().max(1_000_000).optional(),
+    maxTokens: z.number().int().nonnegative().max(10_000_000_000).optional(),
+    maxSeconds: z.number().int().nonnegative().max(86_400).optional(),
+    continuable: z.boolean().optional(),
   })
   .strict();
 export type KnowledgeDiscoveryProgressView = z.infer<
@@ -706,7 +723,20 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
       type: z.literal("knowledge.discovery.start"),
       requestId: uuidSchema,
       mode: z.enum(KNOWLEDGE_DISCOVERY_MODES),
-      target: z.string().trim().min(1).max(MAX_KNOWLEDGE_TARGET_CHARS).optional(),
+      target: z
+        .string()
+        .trim()
+        .min(1)
+        .max(MAX_KNOWLEDGE_TARGET_CHARS)
+        .optional(),
+      budgetMode: z.enum(KNOWLEDGE_DISCOVERY_BUDGET_MODES).optional(),
+      continuation: z
+        .object({
+          extraSteps: z.number().int().min(1).max(1_000).optional(),
+          untilComplete: z.boolean().optional(),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
   z.object({ type: z.literal("knowledge.discovery.cancel") }).strict(),
@@ -1274,7 +1304,9 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
       scope: z.enum(KNOWLEDGE_SCOPES),
       ok: z.boolean(),
       reason: z.string().max(64).optional(),
-      entries: z.array(knowledgeListEntrySchema).max(MAX_KNOWLEDGE_LIST_ENTRIES),
+      entries: z
+        .array(knowledgeListEntrySchema)
+        .max(MAX_KNOWLEDGE_LIST_ENTRIES),
       total: z.number().int().nonnegative(),
       truncated: z.boolean(),
       available: z.boolean(),
@@ -1332,6 +1364,13 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
       type: z.literal("knowledge.discovery.state"),
       progress: knowledgeDiscoveryProgressSchema,
       active: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.discovery.reasoning"),
+      runId: idSchema,
+      text: z.string().max(MAX_MESSAGE_CHARS),
     })
     .strict(),
   z

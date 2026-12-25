@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  PROMPT_CONDITIONS,
   mcpCatalogSchema,
   resolveMcpServers,
   resolvePrompts,
@@ -9,6 +10,10 @@ const catalog = (servers: unknown[]) =>
   mcpCatalogSchema.parse({ schemaVersion: 1, servers });
 
 describe("folder catalogs", () => {
+  it("accepts the knowledge availability condition for prompt sources", () => {
+    expect(PROMPT_CONDITIONS).toContain("knowledge");
+  });
+
   it("rejects stdio launch text a Windows shim would interpret", () => {
     expect(() =>
       catalog([

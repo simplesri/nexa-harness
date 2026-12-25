@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import process from "node:process";
 import { build } from "esbuild";
 
+// Stamped once per build so the extension can log which build produced a log file.
+const buildTime = new Date().toISOString();
+
 const common = {
   bundle: true,
   platform: "node",
@@ -16,7 +19,10 @@ const common = {
   banner: {
     js: 'const __nexaImportMetaUrl = require("node:url").pathToFileURL(__filename).href;',
   },
-  define: { "import.meta.url": "__nexaImportMetaUrl" },
+  define: {
+    "import.meta.url": "__nexaImportMetaUrl",
+    __NEXA_BUILD_TIME__: JSON.stringify(buildTime),
+  },
 };
 
 await Promise.all([

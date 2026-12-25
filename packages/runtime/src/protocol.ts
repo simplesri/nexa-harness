@@ -362,6 +362,8 @@ export const conversationMessageSchema = z
     durationMs: z.number().int().nonnegative().max(86_400_000).optional(),
     inputTokens: z.number().int().nonnegative().max(1e12).optional(),
     outputTokens: z.number().int().nonnegative().max(1e12).optional(),
+    /** Portion of inputTokens the provider served from its prompt cache (cheaper). */
+    cachedInputTokens: z.number().int().nonnegative().max(1e12).optional(),
     /** User turns only: files whose content was sent with this prompt. */
     attachments: z
       .array(attachmentRefSchema)
@@ -397,6 +399,7 @@ export const sessionUsageSchema = z
     sessionId: idSchema,
     inputTokens: tokenCountSchema,
     outputTokens: tokenCountSchema,
+    cachedInputTokens: tokenCountSchema,
     reportedTurns: z.number().int().nonnegative(),
     unreportedTurns: z.number().int().nonnegative(),
     context: z

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -21,6 +21,10 @@ describe("project scope", () => {
 
     expect(resolveProjectRoot([first, second], undefined)).toBe(first);
     expect(resolveProjectRoot([first, second], second)).toBe(second);
+    // A folder outside the open workspace folders is accepted (Flex Chat parity).
+    expect(resolveProjectRoot([first, second], directory)).toBe(
+      await realpath(directory),
+    );
 
     const firstScope = createProjectScope(first, directory);
     const secondScope = createProjectScope(second, directory);
@@ -29,9 +33,6 @@ describe("project scope", () => {
     expect(firstScope.workspaceId).not.toBe(secondScope.workspaceId);
     expect(userScope.databasePath).toContain(
       join(directory, "user-data", "data"),
-    );
-    expect(() => resolveProjectRoot([first, second], directory)).toThrow(
-      /workspace's folders/u,
     );
   });
 });

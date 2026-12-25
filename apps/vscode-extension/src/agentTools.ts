@@ -25,13 +25,16 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const PROTECTED_SEGMENTS = new Set([".git", ".nexa"]);
 const RESOLVE_MESSAGES: Readonly<Record<string, string>> = {
   "not-relative:lexical": "Use a path relative to the project root.",
-  "escape:lexical": "The path is outside the project.",
+  "escape:lexical":
+    "The path is outside the project. To read or inspect files outside the project root, use run_command instead of this tool.",
   "protected-segment:lexical":
     "The path is in a protected folder (.git or .nexa).",
   "environment-file:lexical":
     "Environment files are protected because they may contain secrets.",
-  "escape:resolved": "The path resolves outside the project.",
-  "link:resolved": "The path resolves outside the project.",
+  "escape:resolved":
+    "The path resolves outside the project. To read or inspect files outside the project root, use run_command instead of this tool.",
+  "link:resolved":
+    "The path resolves outside the project. To read or inspect files outside the project root, use run_command instead of this tool.",
   "protected-segment:resolved": "The path resolves into a protected folder.",
   "missing:resolved": "The path does not exist.",
 };

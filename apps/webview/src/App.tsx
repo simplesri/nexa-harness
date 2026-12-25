@@ -1448,6 +1448,7 @@ function handleEvent(event: RuntimeEvent, setters: EventSetters): void {
       setters.setUsage({
         inputTokens: event.inputTokens,
         outputTokens: event.outputTokens,
+        cachedInputTokens: event.cachedInputTokens,
         reportedTurns: event.reportedTurns,
         unreportedTurns: event.unreportedTurns,
         ...(event.context === undefined ? {} : { context: event.context }),

@@ -87,7 +87,7 @@
       },
       {
         "command": "nexa.selectProjectRoot",
-        "title": "Nexa: Select Project Root"
+        "title": "Nexa: Select Project Folder"
       },
       {
         "command": "nexa.showDiagnostics",

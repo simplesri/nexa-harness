@@ -52,10 +52,15 @@ export function turnSummary(message: ConversationMessage): string {
   if (message.modelId) parts.push(message.modelId);
   if (message.durationMs !== undefined)
     parts.push(formatDuration(message.durationMs));
-  if (message.inputTokens !== undefined || message.outputTokens !== undefined)
+  if (message.inputTokens !== undefined || message.outputTokens !== undefined) {
+    const cached =
+      message.cachedInputTokens !== undefined && message.cachedInputTokens > 0
+        ? ` (${formatTokens(message.cachedInputTokens)} cached)`
+        : "";
     parts.push(
-      `${message.inputTokens === undefined ? "?" : formatTokens(message.inputTokens)} in / ${message.outputTokens === undefined ? "?" : formatTokens(message.outputTokens)} out`,
+      `${message.inputTokens === undefined ? "?" : formatTokens(message.inputTokens)}${cached} in / ${message.outputTokens === undefined ? "?" : formatTokens(message.outputTokens)} out`,
     );
+  }
   parts.push(plural(stats.lines, "line"));
   if (stats.codeBlocks > 0)
     parts.push(

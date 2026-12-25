@@ -263,7 +263,7 @@ const DESCRIPTIONS: Readonly<
   run_command: {
     operation: "terminal",
     description:
-      "Run a shell command in the project root and return its bounded output. May require user approval depending on the permission preset. Not sandboxed.",
+      "Run a shell command in the project root and return its bounded output. May require user approval depending on the permission preset. Not sandboxed: unlike read_file/list_directory/search_text it can also reach files and folders outside the project root, so use it (with approval) when the target is not inside the project.",
   },
   search_scripts: {
     operation: "read",

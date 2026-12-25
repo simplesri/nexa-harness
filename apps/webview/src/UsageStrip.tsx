@@ -75,10 +75,12 @@ export function UsageStrip(props: UsageStripProps) {
   const liveOutput = props.live?.outputTokens ?? 0;
   const input = (usage?.inputTokens ?? 0) + liveInput;
   const output = (usage?.outputTokens ?? 0) + liveOutput;
+  const cached = usage?.cachedInputTokens ?? 0;
+  const fresh = Math.max(0, input - cached);
   const unreported = usage?.unreportedTurns ?? 0;
   const tokensLabel = `${unreported > 0 ? "≥" : ""}${formatTokens(input + output)} tokens`;
   const tokensDetail =
-    `Conversation spend reported by the provider: ${input.toLocaleString()} input + ` +
+    `Conversation spend reported by the provider: ${input.toLocaleString()} input (${cached.toLocaleString()} served from the prompt cache, ${fresh.toLocaleString()} fresh) + ` +
     `${output.toLocaleString()} output across ${usage?.reportedTurns ?? 0} turn(s)` +
     (liveInput + liveOutput > 0 ? ", including the turn in progress" : "") +
     "." +

@@ -2110,12 +2110,12 @@ export class ChatHost implements WebviewViewProvider {
           pendingText += chunk.text;
         }
         if (chunk.reasoning !== undefined) {
-          const remaining = Math.max(0, 64_000 - activeTurn.reasoning.length);
-          if (remaining > 0) {
-            const text = chunk.reasoning.slice(0, remaining);
-            activeTurn.reasoning += text;
-            pendingReasoning += text;
-          }
+          // Roll forward, never silently drop: earlier reasoning is trimmed from
+          // the start (the webview bounds it the same way), so later agent steps
+          // still stream their reasoning instead of being cut off at a hard cap.
+          const text = chunk.reasoning.slice(0, 90_000);
+          activeTurn.reasoning = (activeTurn.reasoning + text).slice(-400_000);
+          pendingReasoning += text;
         }
         if (chunk.usage !== undefined) {
           // Each agent step is a separate request, so its usage adds up.
@@ -2434,6 +2434,7 @@ export class ChatHost implements WebviewViewProvider {
         durationMs,
         ...(inputTokens === undefined ? {} : { inputTokens }),
         ...(outputTokens === undefined ? {} : { outputTokens }),
+        ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
         ...(changes === undefined ||
         (changes.files.size === 0 && changes.commands === 0)
           ? {}
@@ -2452,6 +2453,7 @@ export class ChatHost implements WebviewViewProvider {
         {
           ...(inputTokens === undefined ? {} : { inputTokens }),
           ...(outputTokens === undefined ? {} : { outputTokens }),
+          ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
         },
         {
           type: "run.finished",

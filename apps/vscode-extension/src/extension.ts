@@ -152,7 +152,10 @@ function startHost(
     .get<string>("projectRoot", "");
   const projectRoot = resolveProjectRoot(roots, configuredRoot);
   setProjectLogLocation(projectRoot);
-  logger.log("info", "extension.activation.started");
+  logger.log("info", "extension.activation.started", {
+    buildTime: __NEXA_BUILD_TIME__,
+    version: context.extension.packageJSON?.version ?? "0.0.0",
+  });
   const projectScope = createProjectScope(
     projectRoot,
     context.globalStorageUri.fsPath,
@@ -270,30 +273,31 @@ function startHost(
       await configuration.setApiKey(selected.providerId);
   });
   register("nexa.selectProjectRoot", async () => {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    if (folders.length === 0) {
-      await vscode.window.showInformationMessage(
-        "Open a workspace folder before selecting a project root.",
+    const configured = vscode.workspace
+      .getConfiguration("nexa")
+      .get<string>("projectRoot", "");
+    const current = resolveProjectRoot(workspaceRoots(), configured || undefined);
+    const defaultUri =
+      current !== undefined
+        ? vscode.Uri.file(current)
+        : vscode.workspace.workspaceFolders?.[0]?.uri;
+    const selected = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      openLabel: "Select as Nexa project folder",
+      title: "Select Project Folder",
+      ...(defaultUri === undefined ? {} : { defaultUri }),
+    });
+    const folder = selected?.[0];
+    if (folder === undefined) return;
+    await vscode.workspace
+      .getConfiguration("nexa")
+      .update(
+        "projectRoot",
+        folder.fsPath,
+        vscode.ConfigurationTarget.Workspace,
       );
-      return;
-    }
-    const selected = await vscode.window.showQuickPick(
-      folders.map((folder) => ({
-        label: folder.name,
-        description: folder.uri.fsPath,
-        root: folder.uri.fsPath,
-      })),
-      { placeHolder: "Choose the project root for Nexa history and logs" },
-    );
-    if (selected !== undefined) {
-      await vscode.workspace
-        .getConfiguration("nexa")
-        .update(
-          "projectRoot",
-          selected.root,
-          vscode.ConfigurationTarget.Workspace,
-        );
-    }
   });
 
   const applyProjectRoot = async (): Promise<void> => {
@@ -325,7 +329,15 @@ function startHost(
     }),
   );
 
-  void host.initialize();
+  void host.initialize().then(() => {
+    try {
+      logger.log("info", "publisher.configuration.ready", {
+        version: configuration.snapshot.version,
+      });
+    } catch {
+      logger.log("warn", "publisher.configuration.unavailable");
+    }
+  });
 }
 
 export async function deactivate(): Promise<void> {

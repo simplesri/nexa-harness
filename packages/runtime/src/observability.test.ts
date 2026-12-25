@@ -111,6 +111,22 @@ describe("log routing", () => {
       }),
     ).toEqual({ errorCode: "net.timeout", bytes: 1_024 });
   });
+
+  it("keeps build timestamps and version strings but nothing else free-form", () => {
+    expect(
+      sanitizeLogFields({
+        buildTime: "2026-12-25T17:40:42.263Z",
+        version: "1.6.1",
+        prompt: "C:\\Users\\simpl",
+      }),
+    ).toEqual({
+      buildTime: "2026-12-25T17:40:42.263Z",
+      version: "1.6.1",
+    });
+    // Malformed values in those two fields are still dropped.
+    expect(sanitizeLogFields({ buildTime: "not a timestamp", version: "x" }))
+      .toEqual({});
+  });
 });
 
 describe("EventCollector", () => {

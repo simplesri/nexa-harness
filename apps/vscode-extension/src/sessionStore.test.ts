@@ -125,6 +125,7 @@ describe("SessionStore", () => {
     expect(history.sessionUsage(session.id)).toEqual({
       inputTokens: 0,
       outputTokens: 0,
+      cachedInputTokens: 0,
       reportedTurns: 0,
       unreportedTurns: 0,
     });
@@ -178,6 +179,7 @@ describe("SessionStore", () => {
     expect(history.sessionUsage(session.id)).toEqual({
       inputTokens: 230,
       outputTokens: 25,
+      cachedInputTokens: 0,
       reportedTurns: 2,
       unreportedTurns: 1,
       // Cancelled turns count as spend but not as completed context.

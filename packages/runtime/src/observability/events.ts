@@ -34,6 +34,12 @@ export {
 export const EVENT_SCHEMA_VERSION = 1;
 export const MAX_EVENT_BYTES = 16_384;
 
+/** ISO-8601 build timestamp; safe, content-free build metadata for logs. */
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?$/u;
+/** Dotted numeric version; safe, content-free config/build metadata for logs. */
+const VERSION_PATTERN = /^\d+(?:\.\d+){1,3}$/u;
+
 /** Timed operation families; each emits `<family>.<phase>`. */
 export const OPERATION_FAMILIES = {
   run: "run",
@@ -242,6 +248,8 @@ export const LOG_FIELD_KEYS = [
   "projectId",
   "toolCalls",
   "segment",
+  "buildTime",
+  "version",
 ] as const;
 export type LogFieldKey = (typeof LOG_FIELD_KEYS)[number];
 const LOG_ID_FIELDS = new Set<string>([
@@ -319,7 +327,9 @@ export type LogFields = Partial<
       | "source"
       | "mode"
       | "stage"
-      | "projectId",
+      | "projectId"
+      | "buildTime"
+      | "version",
       string
     >
 >;
@@ -342,7 +352,11 @@ export function sanitizeLogFields(fields: unknown): LogFields {
         safe[key] = value;
     } else if (
       typeof value === "string" &&
-      DIAGNOSTIC_CODE_PATTERN.test(value)
+      (key === "buildTime"
+        ? ISO_TIMESTAMP_PATTERN.test(value)
+        : key === "version"
+          ? VERSION_PATTERN.test(value)
+          : DIAGNOSTIC_CODE_PATTERN.test(value))
     ) {
       safe[key] = value;
     }

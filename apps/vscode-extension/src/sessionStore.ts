@@ -20,7 +20,8 @@ import {
   type SessionUsage,
 } from "@nexa-harness/runtime";
 
-export const HISTORY_SCHEMA_VERSION = 6;
+/** v7 added `messages.cached_input_tokens` (per-turn prompt-cache reads). */
+export const HISTORY_SCHEMA_VERSION = 7;
 
 export type StoredRunEvent =
   | {
@@ -570,6 +571,7 @@ export class SessionStore {
     const started = new Map<string, { providerId: string; modelId: string }>();
     let inputTokens = 0;
     let outputTokens = 0;
+    let cachedInputTokens = 0;
     let reportedTurns = 0;
     let unreportedTurns = 0;
     let context: SessionUsage["context"];
@@ -579,6 +581,7 @@ export class SessionStore {
         modelId,
         inputTokens: input,
         outputTokens: output,
+        cachedInputTokens: cached,
       } = event.metadata;
       if (event.type === "run.started") {
         if (typeof providerId === "string" && typeof modelId === "string") {
@@ -589,6 +592,7 @@ export class SessionStore {
       if (event.type === "tool.decision") continue;
       const reportedInput = typeof input === "number" ? input : undefined;
       const reportedOutput = typeof output === "number" ? output : undefined;
+      const reportedCached = typeof cached === "number" ? cached : undefined;
       if (event.type === "context.compacted") {
         inputTokens += reportedInput ?? 0;
         outputTokens += reportedOutput ?? 0;
@@ -601,6 +605,7 @@ export class SessionStore {
       reportedTurns += 1;
       inputTokens += reportedInput ?? 0;
       outputTokens += reportedOutput ?? 0;
+      cachedInputTokens += reportedCached ?? 0;
       const run = started.get(event.runId);
       if (
         event.type === "run.finished" &&
@@ -613,6 +618,7 @@ export class SessionStore {
     return {
       inputTokens,
       outputTokens,
+      cachedInputTokens,
       reportedTurns,
       unreportedTurns,
       ...(context === undefined ? {} : { context }),
@@ -739,6 +745,12 @@ export class SessionStore {
           this.#database.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT`);
         }
       }
+      // Version 7 added per-turn prompt-cache read tokens for token clarity.
+      if (!this.#hasColumn("messages", "cached_input_tokens")) {
+        this.#database.exec(
+          "ALTER TABLE messages ADD COLUMN cached_input_tokens INTEGER",
+        );
+      }
       this.#database.exec(`PRAGMA user_version = ${HISTORY_SCHEMA_VERSION}`);
     });
   }
@@ -771,7 +783,11 @@ export class SessionStore {
   #insertMessage(
     sessionId: string,
     message: ConversationMessage,
-    usage?: { readonly inputTokens?: number; readonly outputTokens?: number },
+    usage?: {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cachedInputTokens?: number;
+    },
     attachmentContext?: string,
   ): void {
     const nextOrdinal = this.#nextOrdinal(sessionId);
@@ -779,8 +795,8 @@ export class SessionStore {
       .prepare(
         `
       INSERT INTO messages
-        (id, session_id, ordinal, role, content, created_at, model_id, input_tokens, output_tokens, duration_ms, change_stats, attachments, attachment_context)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, session_id, ordinal, role, content, created_at, model_id, input_tokens, output_tokens, cached_input_tokens, duration_ms, change_stats, attachments, attachment_context)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -793,6 +809,7 @@ export class SessionStore {
         message.modelId ?? null,
         usage?.inputTokens ?? message.inputTokens ?? null,
         usage?.outputTokens ?? message.outputTokens ?? null,
+        usage?.cachedInputTokens ?? message.cachedInputTokens ?? null,
         message.durationMs ?? null,
         message.changes === undefined ? null : JSON.stringify(message.changes),
         message.attachments === undefined || message.attachments.length === 0
@@ -1003,13 +1020,17 @@ function messageFromRow(
   const modelId = optionalStringColumn(row, "model_id");
   const role = roleColumn(row);
   const turn: Partial<
-    Pick<ConversationMessage, "durationMs" | "inputTokens" | "outputTokens">
+    Pick<
+      ConversationMessage,
+      "durationMs" | "inputTokens" | "outputTokens" | "cachedInputTokens"
+    >
   > = {};
   if (role === "assistant") {
     for (const [column, key] of [
       ["duration_ms", "durationMs"],
       ["input_tokens", "inputTokens"],
       ["output_tokens", "outputTokens"],
+      ["cached_input_tokens", "cachedInputTokens"],
     ] as const) {
       const value = row[column];
       if (typeof value === "number" && Number.isInteger(value) && value >= 0)

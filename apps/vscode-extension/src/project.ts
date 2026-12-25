@@ -12,18 +12,14 @@ export function resolveProjectRoot(
   workspaceRoots: readonly string[],
   configuredRoot: string | undefined,
 ): string | undefined {
+  // A folder the user explicitly selected wins, even when it is not one of the
+  // open workspace folders (Flex Chat parity: the project root can be any
+  // folder). The agent's file tools stay contained to whatever is chosen.
+  if (configuredRoot !== undefined && configuredRoot.trim().length > 0)
+    return canonicalPath(configuredRoot);
   if (workspaceRoots.length === 0) return undefined;
-  const roots = workspaceRoots.map(canonicalPath);
-  if (configuredRoot === undefined || configuredRoot.trim().length === 0)
-    return roots[0];
-  const selected = canonicalPath(configuredRoot);
-  const match = roots.find((root) => samePath(root, selected));
-  if (match === undefined) {
-    throw new Error(
-      "The configured Nexa project root must be one of this workspace's folders.",
-    );
-  }
-  return match;
+  const first = workspaceRoots[0];
+  return first === undefined ? undefined : canonicalPath(first);
 }
 
 export function createProjectScope(
@@ -52,10 +48,4 @@ export function createProjectScope(
 
 function canonicalPath(path: string): string {
   return realpathSync.native(resolve(path));
-}
-
-function samePath(left: string, right: string): boolean {
-  return process.platform === "win32"
-    ? left.toLocaleLowerCase("en-US") === right.toLocaleLowerCase("en-US")
-    : left === right;
 }

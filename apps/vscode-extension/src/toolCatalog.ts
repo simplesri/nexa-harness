@@ -97,7 +97,7 @@ export class ToolCatalogStore {
   readonly #logger: Logger;
   readonly #builtin = builtinCatalogTools();
 
-  constructor(path: string, logger: Logger) {
+  constructor(path: string | undefined, logger: Logger) {
     this.#logger = logger;
     const descriptors = this.#builtin.map(descriptor);
     this.#file = new JsonStateFile({

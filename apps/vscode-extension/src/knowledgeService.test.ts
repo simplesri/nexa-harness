@@ -247,3 +247,110 @@ describe("KnowledgeToolService", () => {
     rmSync(projectRoot, { recursive: true, force: true });
   });
 });
+
+describe("KnowledgeToolService UI operations", () => {
+  it("lists scope metadata without bodies and emits a refresh event", async () => {
+    const port = service();
+    await port.save({
+      scope: "project",
+      path: "overview.md",
+      content: NOTE,
+      expectedRevision: undefined,
+      reason: undefined,
+    });
+    const listed = await port.list("project");
+    expect(listed.ok).toBe(true);
+    expect(listed.entries.map((entry) => entry.path)).toEqual(["overview.md"]);
+    expect(listed.entries[0]?.type).toBe("Domain Knowledge");
+    expect(listed.entries[0]?.title).toBe("File upload validation");
+    expect(JSON.stringify(listed)).not.toContain("Accepted file types");
+    expect(emitted("knowledge.ui.refresh")[0]).toMatchObject({
+      scope: "project",
+      count: 1,
+      source: "ui",
+      status: "ok",
+    });
+  });
+
+  it("serves UI search and read with UI source telemetry", async () => {
+    const port = service();
+    await port.save({
+      scope: "user",
+      path: "notes.md",
+      content: NOTE,
+      expectedRevision: undefined,
+      reason: undefined,
+    });
+    const found = await port.searchForUi({
+      query: "validation",
+      scope: "user",
+      type: undefined,
+    });
+    expect(found.ok).toBe(true);
+    expect(found.hits[0]?.path).toBe("notes.md");
+    expect(emitted("knowledge.search").at(-1)).toMatchObject({
+      scope: "user",
+      source: "ui",
+    });
+    const read = await port.readForUi({ scope: "user", path: "notes.md" });
+    expect(read.ok).toBe(true);
+    expect(read.revision).toMatch(/^sha256:/u);
+    expect(emitted("knowledge.ui.open").at(-1)).toMatchObject({
+      scope: "user",
+      fileId: "notes.md",
+      source: "ui",
+    });
+  });
+
+  it("lets a user edit and update an existing file in Ask mode", async () => {
+    const port = service();
+    await port.save({
+      scope: "project",
+      path: "rules.md",
+      content: NOTE,
+      expectedRevision: undefined,
+      reason: undefined,
+    });
+    mode = "ask";
+    const read = await port.readForUi({ scope: "project", path: "rules.md" });
+    expect(read.ok).toBe(true);
+    const saved = await port.saveForUi({
+      scope: "project",
+      path: "rules.md",
+      content: NOTE.replace("before", "during"),
+      expectedRevision: read.revision,
+      reason: "ui edit",
+    });
+    expect(saved.ok).toBe(true);
+    expect(saved.outcome).toBe("updated");
+    expect(emitted("knowledge.ui.document.save").at(-1)).toMatchObject({
+      scope: "project",
+      fileId: "rules.md",
+      source: "ui",
+      outcome: "updated",
+      status: "ok",
+    });
+    expect(emitted("knowledge.ui.document.edit").at(-1)).toMatchObject({
+      fileId: "rules.md",
+      status: "ok",
+    });
+    const conflict = await port.saveForUi({
+      scope: "project",
+      path: "rules.md",
+      content: NOTE,
+      expectedRevision: read.revision,
+      reason: "ui edit",
+    });
+    expect(conflict.ok).toBe(false);
+    expect(conflict.reason).toBe("revision-conflict");
+  });
+
+  it("resolves absolute file paths only inside the authorized scope", () => {
+    const port = service();
+    const path = port.absolutePathFor("project", "rules.md");
+    expect(path).toBeDefined();
+    expect(path?.startsWith(join(appHome, "knowledge", "projects"))).toBe(true);
+    expect(port.absolutePathFor("project", "../escape.md")).toBeUndefined();
+    expect(port.absolutePathFor("user", "notes.md")).toBe(join(appHome, "knowledge", "user", "notes.md"));
+  });
+});

@@ -60,6 +60,10 @@
         "title": "Nexa: Open Settings"
       },
       {
+        "command": "nexa.openKnowledge",
+        "title": "Nexa: Open Knowledge"
+      },
+      {
         "command": "nexa.newChat",
         "title": "Nexa: New Chat"
       },
@@ -440,8 +444,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git",
     "@nexa-harness/runtime": "workspace:*",
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c",
     "pino": "10.4.0"
   },
   "devDependencies": {

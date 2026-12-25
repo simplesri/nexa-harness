@@ -75,6 +75,8 @@ test.beforeEach(async ({ page }) => {
         source: "user",
       },
       { key: "budget.maxToolCalls", value: 25, source: "publisher" },
+      { key: "budget.maxAgentSteps", value: 36, source: "publisher" },
+      { key: "supervisor.syncSessions", value: 400, source: "publisher" },
       { key: "memory.enabled", value: true, source: "user" },
     ],
     resources: {
@@ -157,6 +159,32 @@ test("harness preferences show their source and send user overrides", async ({
     type: "config.preference.set",
     key: "budget.maxToolCalls",
     value: 40,
+  });
+});
+
+test("Agent step limit can be overridden in Config", async ({ page }) => {
+  const steps = page.getByRole("spinbutton", { name: "Agent steps per turn" });
+  await expect(steps).toHaveValue("36");
+  await steps.fill("55");
+  await steps.press("Enter");
+  expect(await lastSent(page, "config.preference.set")).toEqual({
+    type: "config.preference.set",
+    key: "budget.maxAgentSteps",
+    value: 55,
+  });
+});
+
+test("Supervisor scan depth can be overridden in Config", async ({ page }) => {
+  const depth = page.getByRole("spinbutton", {
+    name: "Conversations scanned per report",
+  });
+  await expect(depth).toHaveValue("400");
+  await depth.fill("60");
+  await depth.press("Enter");
+  expect(await lastSent(page, "config.preference.set")).toEqual({
+    type: "config.preference.set",
+    key: "supervisor.syncSessions",
+    value: 60,
   });
 });
 

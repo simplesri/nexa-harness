@@ -18,7 +18,7 @@ export class PromptVersions {
   readonly #file: JsonStateFile<SystemPromptStore>;
   readonly #logger: Logger;
 
-  constructor(path: string, logger: Logger) {
+  constructor(path: string | undefined, logger: Logger) {
     this.#logger = logger;
     this.#file = new JsonStateFile({
       path,

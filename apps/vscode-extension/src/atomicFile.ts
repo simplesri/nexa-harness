@@ -25,7 +25,7 @@ export async function atomicWrite(
  * A missing or unreadable file yields the empty state.
  */
 export class JsonStateFile<State> {
-  readonly #path: string;
+  readonly #path: string | undefined;
   readonly #create: (raw: unknown) => State;
   readonly #serialize: (state: State) => unknown;
   readonly #onUnreadable: () => void;
@@ -34,7 +34,7 @@ export class JsonStateFile<State> {
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: {
-    readonly path: string;
+    readonly path: string | undefined;
     readonly create: (raw: unknown) => State;
     readonly serialize: (state: State) => unknown;
     readonly onUnreadable: () => void;
@@ -46,11 +46,12 @@ export class JsonStateFile<State> {
     this.#state = options.create(undefined);
   }
 
-  get path(): string {
+  get path(): string | undefined {
     return this.#path;
   }
 
   async current(): Promise<State> {
+    if (this.#path === undefined) return this.#state;
     const stamp = await this.#currentStamp();
     if (stamp === this.#stamp) return this.#state;
     this.#stamp = stamp;
@@ -72,6 +73,10 @@ export class JsonStateFile<State> {
   /** Applies `change` to the freshest state and saves it; a throw saves nothing. */
   update<T>(change: (state: State) => T): Promise<T> {
     const next = this.#queue.then(async () => {
+      if (this.#path === undefined)
+        throw new Error(
+          "Open or select a project folder to change configuration.",
+        );
       const state = await this.current();
       try {
         const result = change(state);
@@ -92,6 +97,7 @@ export class JsonStateFile<State> {
   }
 
   async #currentStamp(): Promise<string | undefined> {
+    if (this.#path === undefined) return undefined;
     try {
       const info = await stat(this.#path);
       return `${info.mtimeMs}:${info.size}`;

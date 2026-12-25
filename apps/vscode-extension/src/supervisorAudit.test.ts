@@ -204,5 +204,29 @@ describe("Supervisor audits from history", () => {
       expect(request?.url).toBe("https://api.example.test/v1/chat/completions");
       expect(request?.auth).toBe("Bearer sk-test");
     });
+
+    it("reads the configured number of conversations for a project-wide sync", async () => {
+      dir = mkdtempSync(join(tmpdir(), "nexa-supervisor-"));
+      const limits: number[] = [];
+      const configured: { value: number | undefined } = { value: undefined };
+      supervisor = new Supervisor({
+        databasePath: join(dir, "supervisor.db"),
+        workspaceId: "w1",
+        extensionVersion: "0.0.0-test",
+        logger,
+        sessionIds: (limit) => {
+          limits.push(limit);
+          return [];
+        },
+        syncSessions: () => configured.value,
+        runEvents: () => [],
+        resolveRoute: () => Promise.resolve("not used"),
+        isBusy: () => false,
+      });
+      await supervisor.report();
+      configured.value = 37;
+      await supervisor.report();
+      expect(limits).toEqual([200, 37]);
+    });
   });
 });

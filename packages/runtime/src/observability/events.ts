@@ -69,6 +69,16 @@ const STANDALONE_EVENTS = {
   "knowledge.read": "resource",
   "knowledge.save": "resource",
   "knowledge.error": "system",
+  "knowledge.discovery.requested": "decision",
+  "knowledge.discovery.started": "lifecycle",
+  "knowledge.discovery.progress": "resource",
+  "knowledge.discovery.completed": "lifecycle",
+  "knowledge.discovery.cancelled": "lifecycle",
+  "knowledge.discovery.failed": "system",
+  "knowledge.ui.open": "resource",
+  "knowledge.ui.document.edit": "resource",
+  "knowledge.ui.document.save": "resource",
+  "knowledge.ui.refresh": "resource",
 } as const satisfies Record<string, EventCategory>;
 
 /** Only these payload keys can leave a producer; values must be scalar. */
@@ -114,6 +124,19 @@ export const EVENT_PAYLOAD_KEYS = [
   "matches",
   "bytes",
   "estimatedTokens",
+  "source",
+  "mode",
+  "stage",
+  "plannedTopics",
+  "completedTopics",
+  "examinedFiles",
+  "created",
+  "updated",
+  "unchanged",
+  "failed",
+  "elapsedMs",
+  "target",
+  "projectId",
 ] as const;
 export type EventPayloadKey = (typeof EVENT_PAYLOAD_KEYS)[number];
 
@@ -200,6 +223,18 @@ export const LOG_FIELD_KEYS = [
   "bytes",
   "estimatedTokens",
   "matches",
+  "source",
+  "mode",
+  "stage",
+  "plannedTopics",
+  "completedTopics",
+  "examinedFiles",
+  "created",
+  "updated",
+  "unchanged",
+  "failed",
+  "elapsedMs",
+  "projectId",
 ] as const;
 export type LogFieldKey = (typeof LOG_FIELD_KEYS)[number];
 const LOG_ID_FIELDS = new Set<string>([
@@ -221,6 +256,14 @@ const LOG_COUNT_FIELDS = new Set<string>([
   "cachedInputTokens",
   "peakInputTokens",
   "elidedCount",
+  "plannedTopics",
+  "completedTopics",
+  "examinedFiles",
+  "created",
+  "updated",
+  "unchanged",
+  "failed",
+  "elapsedMs",
 ]);
 
 export type LogFields = Partial<
@@ -238,7 +281,15 @@ export type LogFields = Partial<
       | "outputTokens"
       | "cachedInputTokens"
       | "peakInputTokens"
-      | "elidedCount",
+      | "elidedCount"
+      | "plannedTopics"
+      | "completedTopics"
+      | "examinedFiles"
+      | "created"
+      | "updated"
+      | "unchanged"
+      | "failed"
+      | "elapsedMs",
       number
     > &
     Record<
@@ -247,7 +298,11 @@ export type LogFields = Partial<
       | "messageType"
       | "toolName"
       | "operation"
-      | "decision",
+      | "decision"
+      | "source"
+      | "mode"
+      | "stage"
+      | "projectId",
       string
     >
 >;

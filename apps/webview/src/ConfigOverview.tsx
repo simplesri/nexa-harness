@@ -47,8 +47,9 @@ export function ConfigOverview({
               : `Publisher configuration ${config.configInfo.version}`}
           </strong>
           <span className="field-hint">
-            Your files in the user config folder add to or replace publisher
-            entries with the same id. Publisher updates never overwrite them.
+            {config.configInfo?.canSave === false
+              ? "Showing publisher defaults. Open or select a project folder to save preferences."
+              : "Project files add to or override publisher entries with the same ID. Sync does not overwrite project files."}
           </span>
         </div>
         <span
@@ -63,7 +64,6 @@ export function ConfigOverview({
         <button
           type="button"
           className="primary-button"
-          disabled={!config.ready}
           onClick={() => send({ type: "config.sync" })}
         >
           Sync now
@@ -71,6 +71,7 @@ export function ConfigOverview({
         <button
           type="button"
           className="secondary-button"
+          disabled={config.configInfo?.canSave === false}
           onClick={() => send({ type: "config.folder.open", zone: "user" })}
         >
           Open my config folder

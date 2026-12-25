@@ -6,9 +6,11 @@ import type {
   ToolSpec,
 } from "./chat.js";
 import type { BudgetResource, ResourceGovernor } from "./budget.js";
+import { DEFAULT_AGENT_STEPS } from "./harnessSettings.js";
 import type { ToolOperation } from "./permissions.js";
 
-export const MAX_AGENT_STEPS = 24;
+/** @deprecated This is the fallback, not the configured step limit. */
+export const MAX_AGENT_STEPS = DEFAULT_AGENT_STEPS;
 export const MAX_TOOL_RESULT_CHARS = 20_000;
 
 const confirm = z
@@ -433,7 +435,7 @@ export async function runAgentLoop(
   conversation: ToolCallingConversation,
   options: AgentLoopOptions,
 ): Promise<AgentLoopResult> {
-  const maxSteps = options.maxSteps ?? MAX_AGENT_STEPS;
+  const maxSteps = options.maxSteps ?? DEFAULT_AGENT_STEPS;
   const parts: string[] = [];
   let toolCalls = 0;
   const governor = options.governor;

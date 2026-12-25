@@ -9,6 +9,10 @@ import {
 import { tmpdir } from "node:os";
 import type * as os from "node:os";
 import { dirname, join } from "node:path";
+import {
+  projectConfigRoot,
+  publisherConfigRoot,
+} from "@nexa-commons/sdk/config";
 import type * as publisherSdk from "@nexa-commons/sdk/config";
 import type { ExtensionContext } from "vscode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +31,7 @@ vi.mock("@nexa-commons/sdk/config", async (importOriginal) => ({
 
 let root: string;
 let userRoot: string;
+let project: string;
 const context = {
   extension: { packageJSON: { version: "0.3.0" } },
 } as ExtensionContext;
@@ -41,9 +46,13 @@ async function put(path: string, value: string): Promise<void> {
   await writeFile(path, value);
 }
 
-async function service() {
+async function service(projectRoot: string | null = project) {
   const { ConfigurationService } = await import("./configurationService.js");
-  const config = new ConfigurationService(context, logger);
+  const config = new ConfigurationService(
+    context,
+    logger,
+    projectRoot ?? undefined,
+  );
   await config.initialize();
   return config;
 }
@@ -51,8 +60,10 @@ async function service() {
 beforeEach(async () => {
   vi.resetModules();
   state.home = await mkdtemp(join(tmpdir(), "nexa-config-"));
-  root = join(state.home, ".nexa", "configs", "nexa-harness");
-  userRoot = join(state.home, ".nexa", "configs", "user");
+  project = join(state.home, "a", "demo");
+  const appHome = join(state.home, ".nexa");
+  root = publisherConfigRoot(appHome);
+  userRoot = projectConfigRoot(appHome, project)!;
   await put(join(root, "version.txt"), "1.5.0\n");
   await put(join(root, "prompts", "assistant.md"), "Help with coding.");
   await put(
@@ -114,6 +125,54 @@ describe("harness preferences", () => {
     expect(cleared.settings.budget.maxToolCalls).toBe(12);
     expect(cleared.userSettings.budget).toBeUndefined();
   });
+
+  it("loads, persists, validates and resets the publisher's agent step limit", async () => {
+    const configPath = join(root, "app-config", "app-config.json");
+    const publisher = JSON.parse(await readFile(configPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    await put(
+      configPath,
+      JSON.stringify({ ...publisher, budget: { maxAgentSteps: 36 } }),
+    );
+    const config = await service();
+    expect(config.snapshot.settings.budget.maxAgentSteps).toBe(36);
+
+    await config.savePreference("budget.maxAgentSteps", 55);
+    expect((await service()).snapshot.settings.budget.maxAgentSteps).toBe(55);
+    await expect(
+      config.savePreference("budget.maxAgentSteps", 201),
+    ).rejects.toThrow("whole number");
+
+    const cleared = await config.savePreference("budget.maxAgentSteps", null);
+    expect(cleared.settings.budget.maxAgentSteps).toBe(36);
+    expect(cleared.userSettings.budget).toBeUndefined();
+  });
+
+  it("loads, persists and resets the publisher's Supervisor scan depth", async () => {
+    const configPath = join(root, "app-config", "app-config.json");
+    const publisher = JSON.parse(await readFile(configPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    await put(
+      configPath,
+      JSON.stringify({ ...publisher, supervisor: { syncSessions: 400 } }),
+    );
+    const config = await service();
+    expect(config.snapshot.settings.supervisor.syncSessions).toBe(400);
+
+    await config.savePreference("supervisor.syncSessions", 60);
+    expect((await service()).snapshot.settings.supervisor.syncSessions).toBe(
+      60,
+    );
+    const cleared = await config.savePreference(
+      "supervisor.syncSessions",
+      null,
+    );
+    expect(cleared.settings.supervisor.syncSessions).toBe(400);
+  });
 });
 
 describe("configured skills", () => {
@@ -149,7 +208,6 @@ describe("configured skills", () => {
     const config = await service();
     const outside = join(state.home, "outside");
     await put(join(outside, "SKILL.md"), "private");
-    await mkdir(join(root, "skills"));
     await symlink(outside, join(root, "skills", "review"), "junction");
     await expect(
       config.readSkill(
@@ -164,29 +222,31 @@ describe("publisher and user config folders", () => {
   const section = (id: string, order: number, body: string) =>
     `---\nid: ${id}\norder: ${order}\nkind: section\njoin: newline\nenabled: always\nrenderer: static\n---\n${body}\n`;
 
-  it("moves the legacy layout into the publisher and user zones without overwriting", async () => {
-    const publisherConfig = await readFile(
-      join(root, "app-config", "app-config.json"),
-      "utf8",
-    );
-    await rm(join(state.home, ".nexa"), { recursive: true, force: true });
-    const legacy = join(state.home, ".nexa", "configs", "apps", "nexa-harness");
-    await put(join(legacy, "version.txt"), "1.4.0\n");
-    await put(join(legacy, "prompts", "assistant.md"), "Legacy persona.");
-    await put(join(legacy, "app-config", "app-config.json"), publisherConfig);
+  it("starts fresh, keeps same-named projects separate, and makes no-project config read-only", async () => {
+    const legacy = join(state.home, ".nexa", "configs", "user");
     await put(
-      join(legacy, "user", "settings.json"),
+      join(legacy, "settings.json"),
       JSON.stringify({ schemaVersion: 1, modelId: "deepseek-reasoner" }),
     );
     const config = await service();
-    expect(await readFile(join(root, "version.txt"), "utf8")).toBe("1.4.0\n");
-    expect(
-      JSON.parse(await readFile(join(userRoot, "settings.json"), "utf8")),
-    ).toEqual({ schemaVersion: 1, modelId: "deepseek-reasoner" });
+    expect(config.snapshot.settings.modelId).toBe("deepseek-chat");
+    await config.saveSelection("deepseek", "deepseek-reasoner");
+    await config.changeProjectRoot(join(state.home, "b", "demo"));
+    expect(config.snapshot.settings.modelId).toBe("deepseek-chat");
+    await config.changeProjectRoot(project);
     expect(config.snapshot.settings.modelId).toBe("deepseek-reasoner");
+    await config.changeProjectRoot(undefined);
+    expect(config.snapshot.settings.modelId).toBe("deepseek-chat");
     await expect(
-      readFile(join(root, "user", "settings.json"), "utf8"),
-    ).rejects.toThrow();
+      config.saveSelection("deepseek", "deepseek-reasoner"),
+    ).rejects.toThrow("select a project");
+    await expect(config.ensureUserFile("settings")).rejects.toThrow(
+      "select a project",
+    );
+    expect((await service(null)).roots.user).toBeUndefined();
+    expect(
+      JSON.parse(await readFile(join(legacy, "settings.json"), "utf8")).modelId,
+    ).toBe("deepseek-reasoner");
   });
 
   it("lets user prompts and servers override the publisher and reports invalid user files", async () => {

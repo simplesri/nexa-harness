@@ -160,6 +160,7 @@ function startHost(
   const configuration = new ConfigurationService(
     context,
     logger.child("extension.configuration"),
+    projectScope.root,
   );
   const host = new ChatHost(
     context,
@@ -182,6 +183,9 @@ function startHost(
   register("nexa.openHistory", () => createChatPanel(host, context, "history"));
   register("nexa.openSettings", () =>
     createChatPanel(host, context, "settings"),
+  );
+  register("nexa.openKnowledge", () =>
+    createChatPanel(host, context, "knowledge"),
   );
   register("nexa.showDiagnostics", () =>
     createChatPanel(host, context, "diagnostics"),

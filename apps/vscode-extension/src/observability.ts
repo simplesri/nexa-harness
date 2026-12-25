@@ -45,6 +45,12 @@ export interface Observability {
   readonly instrumentation: Instrumentation;
   health(): ObservabilityHealth;
   queryLogs(query: LogsQuery): Promise<LogsResult>;
+  queryKnowledgeEvents(limit?: number): Promise<
+    readonly {
+      readonly type: string;
+      readonly payload: Readonly<Record<string, unknown>>;
+    }[]
+  >;
   setConfig(config: LoggingConfig): void;
   dispose(): Promise<void>;
 }
@@ -220,6 +226,56 @@ export function createObservability(
     setConfig(next) {
       config = next;
       logging.setConfig(next);
+    },
+    async queryKnowledgeEvents(limit = 1_000) {
+      const location = logging.databaseLocation();
+      if (database === undefined || location === undefined) return [];
+      const rows = await database.queryEvents(location, {
+        types: [
+          "knowledge.search",
+          "knowledge.read",
+          "knowledge.save",
+          "knowledge.error",
+          "knowledge.discovery.requested",
+          "knowledge.discovery.started",
+          "knowledge.discovery.progress",
+          "knowledge.discovery.completed",
+          "knowledge.discovery.cancelled",
+          "knowledge.discovery.failed",
+          "knowledge.ui.open",
+          "knowledge.ui.document.edit",
+          "knowledge.ui.document.save",
+          "knowledge.ui.refresh",
+        ],
+        limit,
+      });
+      if (rows === undefined) return [];
+      const events: {
+        readonly type: string;
+        readonly payload: Readonly<Record<string, unknown>>;
+      }[] = [];
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.envelopeJson) as {
+            readonly type?: unknown;
+            readonly payload?: unknown;
+          };
+          if (
+            typeof parsed.type !== "string" ||
+            typeof parsed.payload !== "object" ||
+            parsed.payload === null ||
+            Array.isArray(parsed.payload)
+          )
+            continue;
+          events.push({
+            type: parsed.type,
+            payload: parsed.payload as Record<string, unknown>,
+          });
+        } catch {
+          // Skip a malformed row rather than failing the whole report.
+        }
+      }
+      return events;
     },
     async dispose() {
       unsubscribe();

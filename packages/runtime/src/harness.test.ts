@@ -58,6 +58,17 @@ describe("harness preferences", () => {
       captureEnabled: true,
       retrievalEnabled: true,
       searchLimit: 10,
+      discoveryEnabled: true,
+      discoveryDefaultMode: "auto",
+      discoveryAnalyzeTechnical: true,
+      discoveryAnalyzeDomain: true,
+      discoveryIncludeSourceReferences: true,
+      discoveryUpdateExistingKnowledge: true,
+      discoveryAllowConcurrentRuns: false,
+      uiEnabled: true,
+      uiDefaultScope: "project",
+      uiShowFullViewAction: true,
+      uiShowProgress: true,
     });
     expect(
       resolveHarnessSettings(
@@ -70,6 +81,23 @@ describe("harness preferences", () => {
     ).toBe(true);
     expect(
       harnessUserFields.knowledge.safeParse({ searchLimit: 0 }).success,
+    ).toBe(false);
+  });
+
+  it("layers the Supervisor scan depth and rejects out-of-range values", () => {
+    expect(resolveHarnessSettings({}, {}).supervisor.syncSessions).toBe(200);
+    expect(
+      resolveHarnessSettings({ supervisor: { syncSessions: 500 } }, {})
+        .supervisor.syncSessions,
+    ).toBe(500);
+    expect(
+      resolveHarnessSettings(
+        { supervisor: { syncSessions: 500 } },
+        { supervisor: { syncSessions: 50 } },
+      ).supervisor.syncSessions,
+    ).toBe(50);
+    expect(
+      harnessUserFields.supervisor.safeParse({ syncSessions: 5 }).success,
     ).toBe(false);
   });
 

@@ -27,6 +27,7 @@ export type SectionId =
   | "context"
   | "budget"
   | "memory"
+  | "supervisor"
   | "appearance";
 
 export const HARNESS_SECTIONS: readonly {
@@ -99,6 +100,13 @@ export const HARNESS_SECTIONS: readonly {
     keywords: ["memory", "remember", "recall", "retention", "privacy"],
   },
   {
+    id: "supervisor",
+    title: "Supervisor",
+    description:
+      "How much project history the observe-only Supervisor reads when it reports or re-scores. It never changes code, settings or permissions.",
+    keywords: ["supervisor", "report", "rescore", "history", "audit"],
+  },
+  {
     id: "appearance",
     title: "Appearance",
     description:
@@ -125,6 +133,7 @@ const PREFERENCE_SECTIONS: ReadonlySet<SectionId> = new Set([
   "context",
   "budget",
   "memory",
+  "supervisor",
 ]);
 
 function descriptorsFor(
@@ -547,6 +556,19 @@ function ResetButton({
   );
 }
 
+const CHOICE_LABELS: Readonly<Record<string, string>> = {
+  auto: "Auto (full if no notes, sync otherwise)",
+  full: "Full discovery",
+  targeted: "Targeted discovery",
+  refresh: "Refresh (sync) existing",
+  project: "Project",
+  user: "User",
+};
+
+function choiceLabel(option: string): string {
+  return CHOICE_LABELS[option] ?? option;
+}
+
 function PreferenceField({
   descriptor,
   view,
@@ -592,6 +614,44 @@ function PreferenceField({
           {locked
             ? "The publisher has turned memory off for this app."
             : descriptor.description}
+        </span>
+      </div>
+    );
+  }
+
+  if (descriptor.spec.kind === "choice") {
+    const options = descriptor.spec.options;
+    return (
+      <div className="preference-field">
+        <label>
+          {descriptor.label}
+          <select
+            aria-describedby={hintId}
+            value={String(view.value)}
+            disabled={locked}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value !== view.value)
+                send({
+                  type: "config.preference.set",
+                  key: view.key,
+                  value,
+                });
+            }}
+          >
+            {options.map((option) => (
+              <option key={option} value={option}>
+                {choiceLabel(option)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="preference-meta">
+          <SourceBadge view={view} />
+          <ResetButton descriptor={descriptor} view={view} />
+        </span>
+        <span id={hintId} className="field-hint">
+          {descriptor.description}
         </span>
       </div>
     );

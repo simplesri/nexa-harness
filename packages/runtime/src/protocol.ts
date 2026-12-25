@@ -114,7 +114,7 @@ const memoryIdSchema = z.string().min(1).max(128);
 const preferenceViewSchema = z
   .object({
     key: z.enum(HARNESS_PREFERENCE_KEYS),
-    value: z.union([z.number(), z.boolean()]),
+    value: z.union([z.number(), z.boolean(), z.string().max(64)]),
     source: z.enum(["user", "publisher", "default"]),
   })
   .strict();
@@ -458,6 +458,102 @@ export type HistoryPrompt = z.infer<typeof historyPromptSchema>;
 export type SessionCursor = z.infer<typeof sessionCursorSchema>;
 export type PromptCursor = z.infer<typeof promptCursorSchema>;
 
+export const KNOWLEDGE_SCOPES = ["project", "user"] as const;
+export type KnowledgeScopeView = (typeof KNOWLEDGE_SCOPES)[number];
+export const KNOWLEDGE_SEARCH_SCOPES = ["project", "user", "both"] as const;
+export type KnowledgeSearchScopeView = (typeof KNOWLEDGE_SEARCH_SCOPES)[number];
+export const KNOWLEDGE_DISCOVERY_MODES = [
+  "full",
+  "targeted",
+  "refresh",
+] as const;
+export type KnowledgeDiscoveryModeView =
+  (typeof KNOWLEDGE_DISCOVERY_MODES)[number];
+export const KNOWLEDGE_DISCOVERY_STATES = [
+  "starting",
+  "running",
+  "cancelling",
+  "completed",
+  "partial",
+  "cancelled",
+  "failed",
+] as const;
+export type KnowledgeDiscoveryStateView =
+  (typeof KNOWLEDGE_DISCOVERY_STATES)[number];
+export const KNOWLEDGE_DISCOVERY_STAGES = [
+  "inventory",
+  "planning",
+  "analysis",
+  "saving",
+  "finalizing",
+] as const;
+export type KnowledgeDiscoveryStageView =
+  (typeof KNOWLEDGE_DISCOVERY_STAGES)[number];
+export const KNOWLEDGE_SAVE_OUTCOMES = ["created", "updated", "no-op"] as const;
+export const MAX_KNOWLEDGE_PATH_CHARS = 1_024;
+export const MAX_KNOWLEDGE_CONTENT_CHARS = 200_000;
+export const MAX_KNOWLEDGE_QUERY_CHARS = 256;
+export const MAX_KNOWLEDGE_TARGET_CHARS = 200;
+export const MAX_KNOWLEDGE_LIST_ENTRIES = 1_000;
+export const MAX_KNOWLEDGE_SEARCH_HITS = 50;
+const knowledgePathSchema = z.string().min(1).max(MAX_KNOWLEDGE_PATH_CHARS);
+const knowledgeTagsSchema = z.array(z.string().min(1).max(64)).max(50);
+
+export const knowledgeListEntrySchema = z
+  .object({
+    scope: z.enum(KNOWLEDGE_SCOPES),
+    path: knowledgePathSchema,
+    title: z.string().max(300).optional(),
+    description: z.string().max(1_000).optional(),
+    type: z.string().max(64).optional(),
+    tags: knowledgeTagsSchema,
+    bytes: z.number().int().nonnegative(),
+    modifiedAt: z.string().max(64).optional(),
+    hasFrontmatter: z.boolean(),
+    plainMarkdown: z.boolean(),
+  })
+  .strict();
+export type KnowledgeListEntryView = z.infer<typeof knowledgeListEntrySchema>;
+
+export const knowledgeSearchHitSchema = z
+  .object({
+    scope: z.enum(KNOWLEDGE_SCOPES),
+    path: knowledgePathSchema,
+    title: z.string().max(300).optional(),
+    description: z.string().max(1_000).optional(),
+    type: z.string().max(64).optional(),
+    tags: knowledgeTagsSchema,
+    matchedIn: z.array(z.string().max(24)).max(8),
+    snippet: z.string().max(500),
+  })
+  .strict();
+export type KnowledgeSearchHitView = z.infer<typeof knowledgeSearchHitSchema>;
+
+export const knowledgeDiscoveryProgressSchema = z
+  .object({
+    runId: idSchema,
+    taskId: idSchema,
+    sessionId: idSchema.optional(),
+    projectId: z.string().min(1).max(64),
+    mode: z.enum(KNOWLEDGE_DISCOVERY_MODES),
+    state: z.enum(KNOWLEDGE_DISCOVERY_STATES),
+    stage: z.enum(KNOWLEDGE_DISCOVERY_STAGES),
+    currentTopic: z.string().max(200).optional(),
+    plannedTopics: z.number().int().nonnegative().max(1_000).optional(),
+    completedTopics: z.number().int().nonnegative().max(1_000),
+    examinedFiles: z.number().int().nonnegative().max(1_000_000),
+    created: z.number().int().nonnegative().max(10_000),
+    updated: z.number().int().nonnegative().max(10_000),
+    unchanged: z.number().int().nonnegative().max(10_000),
+    failed: z.number().int().nonnegative().max(10_000),
+    elapsedMs: z.number().int().nonnegative().max(86_400_000),
+    message: z.string().max(500).optional(),
+  })
+  .strict();
+export type KnowledgeDiscoveryProgressView = z.infer<
+  typeof knowledgeDiscoveryProgressSchema
+>;
+
 export const webviewMessageSchema = z.discriminatedUnion("type", [
   z
     .object({
@@ -540,7 +636,7 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
       type: z.literal("config.preference.set"),
       key: z.enum(HARNESS_PREFERENCE_KEYS),
       /** `null` clears the user override and falls back to publisher or default. */
-      value: z.union([z.number(), z.boolean(), z.null()]),
+      value: z.union([z.number(), z.boolean(), z.string().max(64), z.null()]),
     })
     .strict(),
   z.object({ type: z.literal("context.compact") }).strict(),
@@ -570,6 +666,64 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
   z
     .object({ type: z.literal("memory.clear"), scope: z.enum(MEMORY_SCOPES) })
     .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.list"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.search"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      query: z.string().trim().min(1).max(MAX_KNOWLEDGE_QUERY_CHARS),
+      conceptType: z.string().min(1).max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.read"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      path: knowledgePathSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.save"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      path: knowledgePathSchema,
+      content: z.string().min(1).max(MAX_KNOWLEDGE_CONTENT_CHARS),
+      expectedRevision: z.string().max(128).optional(),
+      reason: z.string().max(200).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.discovery.start"),
+      requestId: uuidSchema,
+      mode: z.enum(KNOWLEDGE_DISCOVERY_MODES),
+      target: z.string().trim().min(1).max(MAX_KNOWLEDGE_TARGET_CHARS).optional(),
+    })
+    .strict(),
+  z.object({ type: z.literal("knowledge.discovery.cancel") }).strict(),
+  z
+    .object({
+      type: z.literal("knowledge.discovery.status"),
+      requestId: uuidSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.openFile"),
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      path: knowledgePathSchema,
+    })
+    .strict(),
+  z.object({ type: z.literal("knowledge.fullView") }).strict(),
   z
     .object({
       type: z.literal("config.select"),
@@ -967,6 +1121,7 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
         .object({
           version: z.string().min(1).max(64),
           issues: z.array(configIssueSchema).max(50),
+          canSave: z.boolean().optional(),
         })
         .strict()
         .optional(),
@@ -1110,6 +1265,87 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
       requestId: uuidSchema,
       available: z.boolean(),
       text: z.string().max(MAX_INSPECTION_CHARS),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.list.result"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      ok: z.boolean(),
+      reason: z.string().max(64).optional(),
+      entries: z.array(knowledgeListEntrySchema).max(MAX_KNOWLEDGE_LIST_ENTRIES),
+      total: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+      available: z.boolean(),
+      message: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.search.result"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      query: z.string().max(MAX_KNOWLEDGE_QUERY_CHARS),
+      ok: z.boolean(),
+      reason: z.string().max(64).optional(),
+      hits: z.array(knowledgeSearchHitSchema).max(MAX_KNOWLEDGE_SEARCH_HITS),
+      scanned: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+      message: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.read.result"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      path: knowledgePathSchema,
+      ok: z.boolean(),
+      reason: z.string().max(64).optional(),
+      content: z.string().max(MAX_KNOWLEDGE_CONTENT_CHARS).optional(),
+      revision: z.string().max(128).optional(),
+      conceptType: z.string().max(64).optional(),
+      title: z.string().max(300).optional(),
+      description: z.string().max(1_000).optional(),
+      tags: knowledgeTagsSchema,
+      bytes: z.number().int().nonnegative(),
+      hasFrontmatter: z.boolean(),
+      message: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.save.result"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      path: knowledgePathSchema.optional(),
+      ok: z.boolean(),
+      outcome: z.enum(KNOWLEDGE_SAVE_OUTCOMES).optional(),
+      revision: z.string().max(128).optional(),
+      reason: z.string().max(64).optional(),
+      message: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.discovery.state"),
+      progress: knowledgeDiscoveryProgressSchema,
+      active: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.discovery.status.result"),
+      requestId: uuidSchema,
+      active: z.boolean(),
+      progress: knowledgeDiscoveryProgressSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.changed"),
+      scope: z.enum(["project", "user", "both"]),
     })
     .strict(),
 ]);

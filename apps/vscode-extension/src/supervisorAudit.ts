@@ -7,11 +7,15 @@ import type {
   TurnAudit,
 } from "@nexa-commons/sdk/supervisor";
 import { AuditService } from "@nexa-commons/sdk/supervisor/service";
+import {
+  summarizeKnowledgeMetrics,
+  type KnowledgeTelemetryRecordInput,
+} from "@nexa-commons/sdk/knowledge";
 import type { Logger } from "./logging.js";
 import type { StoredEvent } from "./sessionStore.js";
 
-/** Conversations a project-wide sync reads, newest first. */
-export const SUPERVISOR_SYNC_SESSIONS = 200;
+/** Conversations a project-wide sync reads when no setting is supplied. */
+const DEFAULT_SYNC_SESSIONS = 200;
 
 export interface SupervisorOptions {
   /** From {@link supervisorDatabasePath}. */
@@ -22,11 +26,17 @@ export interface SupervisorOptions {
   readonly logger: Logger;
   /** The project's conversations, newest first. */
   readonly sessionIds: (limit: number) => readonly string[];
+  /** The configured `supervisor.syncSessions`, read at each project-wide sync; undefined before configuration is ready. */
+  readonly syncSessions?: () => number | undefined;
   readonly runEvents: (sessionId: string) => readonly StoredEvent[];
   /** The selected provider/model and key, or why the analyst cannot run. */
   readonly resolveRoute: () => Promise<AnalystRoute | string>;
   readonly isBusy: () => boolean;
   readonly fetchImpl?: typeof fetch;
+  /** Knowledge telemetry records for the Supervisor knowledge section. */
+  readonly knowledgeEvents?: () => Promise<
+    readonly KnowledgeTelemetryRecordInput[]
+  >;
 }
 
 /**
@@ -95,10 +105,48 @@ export class Supervisor {
     return { added, rescored: this.#service.rescore() };
   }
 
-  /** The configuration-comparison report as Markdown; undefined with no turns. */
+  /** The configuration-comparison report plus a knowledge summary; undefined with nothing to report. */
   async report(): Promise<string | undefined> {
     await this.sync(this.#projectSessions());
-    return this.#service.report();
+    const base = this.#service.report();
+    const knowledge = await this.#knowledgeReport();
+    const parts = [base, knowledge].filter(
+      (part): part is string => part !== undefined && part !== "",
+    );
+    return parts.length === 0 ? undefined : parts.join("\n\n");
+  }
+
+  async #knowledgeReport(): Promise<string | undefined> {
+    const provider = this.#options.knowledgeEvents;
+    if (provider === undefined) return undefined;
+    let events: readonly KnowledgeTelemetryRecordInput[];
+    try {
+      events = await provider();
+    } catch {
+      return undefined;
+    }
+    if (events.length === 0) return undefined;
+    const summary = summarizeKnowledgeMetrics(events);
+    const discovery = summary.discovery;
+    const last = discovery.last;
+    const lines = [
+      "## Knowledge and discovery",
+      "",
+      `- Discovery runs: started ${discovery.started}, completed ${discovery.completed}, partial ${discovery.partial}, cancelled ${discovery.cancelled}, failed ${discovery.failed}.`,
+    ];
+    if (discovery.averageDurationMs !== undefined)
+      lines.push(
+        `- Discovery duration: average ${discovery.averageDurationMs} ms${discovery.p95DurationMs === undefined ? "" : `, p95 ${discovery.p95DurationMs} ms`}.`,
+      );
+    if (last !== undefined)
+      lines.push(
+        `- Last run: ${last.state ?? "unknown"} (${last.mode ?? "unknown"}) — examined ${last.examinedFiles} files, created ${last.created}, updated ${last.updated}, unchanged ${last.unchanged}, failed ${last.failed}${last.durationMs === undefined ? "" : `, ${last.durationMs} ms`}. Coverage is limited to what the run reported; unexamined areas are not counted.`,
+      );
+    lines.push(
+      `- Knowledge tools: search ${summary.search.count} (${summary.search.matches} matches, ${summary.search.errors} errors), read ${summary.read.count} (${summary.read.errors} errors, ${summary.read.bytes} bytes), save ${summary.save.count} (${summary.save.created} created, ${summary.save.updated} updated, ${summary.save.unchanged} unchanged, ${summary.save.rejected} rejected).`,
+      `- Knowledge UI: ${summary.ui.opened} opened, ${summary.ui.saved} saved, ${summary.ui.refreshed} refreshes.`,
+    );
+    return lines.join("\n");
   }
 
   /** Deletes every Supervisor record of this project; history is untouched. */
@@ -111,7 +159,9 @@ export class Supervisor {
   }
 
   #projectSessions(): readonly string[] {
-    return this.#options.sessionIds(SUPERVISOR_SYNC_SESSIONS);
+    return this.#options.sessionIds(
+      this.#options.syncSessions?.() ?? DEFAULT_SYNC_SESSIONS,
+    );
   }
 }
 

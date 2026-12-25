@@ -51,7 +51,6 @@ import {
   ResourceGovernor,
   SESSION_ONLY_PRESETS,
   shouldCompact,
-  migratePermissionPreset,
   type AttachmentRef,
   type EffectiveAttachmentSettings,
   type EffectiveReviewSettings,
@@ -95,6 +94,7 @@ import { McpManager } from "./mcpManager.js";
 import { composeSystemPrompt } from "./systemPrompt.js";
 import { MemoryService } from "./memoryService.js";
 import { KnowledgeToolService } from "./knowledgeService.js";
+import { KnowledgeDiscoveryRunner } from "./knowledgeDiscovery.js";
 import type { BootstrapTarget } from "./memoryBootstrap.js";
 import { Supervisor, supervisorDatabasePath } from "./supervisorAudit.js";
 import { PROMPT_VERSIONS_FILENAME, PromptVersions } from "./promptVersions.js";
@@ -148,7 +148,6 @@ const DIAGNOSTICS_WINDOW_MS = 10_000;
 const DIAGNOSTICS_PER_WINDOW = 20;
 const PANEL_VIEW_TYPE = "nexa.chatPanel";
 const MODEL_FACTORY = createLangChainModelFactory();
-const PERMISSION_PRESET_KEY = "nexa.agent.permissionPreset";
 // Do not reuse the old marker, which also recorded missing releases as fetched.
 const SCRIPTS_FETCHED_CONFIG_KEY = "nexa.scripts.appliedConfigVersion";
 const PROPOSED_SCHEME = "nexa-proposed";
@@ -168,7 +167,12 @@ const PROMPT_CONDITION_LABELS: Readonly<Record<string, string>> = {
   "browser-tools": "Agent mode with browser tools",
 };
 
-export type InitialScreen = "chat" | "history" | "settings" | "diagnostics";
+export type InitialScreen =
+  | "chat"
+  | "history"
+  | "settings"
+  | "diagnostics"
+  | "knowledge";
 
 type MessageOf<T extends WebviewMessage["type"]> = Extract<
   WebviewMessage,
@@ -245,10 +249,12 @@ export class ChatHost implements WebviewViewProvider {
   #supervisor: Supervisor | undefined;
   readonly #memoryLogger: Logger;
   readonly #knowledge: KnowledgeToolService;
+  readonly #knowledgeDiscovery: KnowledgeDiscoveryRunner;
   readonly #knowledgeLogger: Logger;
   readonly #supervisorLogger: Logger;
-  readonly #promptVersions: PromptVersions;
-  readonly #toolCatalog: ToolCatalogStore;
+  #promptVersions: PromptVersions;
+  #toolCatalog: ToolCatalogStore;
+  #userZoneWatcher: { dispose(): void } | undefined;
   #compacting: Promise<void> | undefined;
   #compactionController: AbortController | undefined;
   #activeTurn: ActiveTurn | undefined;
@@ -339,14 +345,31 @@ export class ChatHost implements WebviewViewProvider {
       logger: this.#knowledgeLogger,
       instrumentation: this.#instrumentation,
     });
+    this.#knowledgeDiscovery = new KnowledgeDiscoveryRunner({
+      logger: logger.child("harness.knowledge.discovery"),
+      instrumentation: this.#instrumentation,
+      configuration: this.#configuration,
+      knowledge: this.#knowledge,
+      configReady: () => this.#configReady,
+      projectRoot: () => this.#projectScope.root,
+      workspaceId: () => this.#projectScope.workspaceId,
+      store: () => this.#store,
+      broadcast: (event) => this.#broadcast(event),
+      chatTurnActive: () => this.#activeTurn !== undefined,
+    });
     this.#supervisorLogger = logger.child("harness.supervisor");
     this.#memory = this.#createMemory(projectScope);
+    const userRoot = configuration.roots.user;
     this.#promptVersions = new PromptVersions(
-      join(configuration.roots.user, "prompts", PROMPT_VERSIONS_FILENAME),
+      userRoot === undefined
+        ? undefined
+        : join(userRoot, "prompts", PROMPT_VERSIONS_FILENAME),
       this.#configurationLogger,
     );
     this.#toolCatalog = new ToolCatalogStore(
-      join(configuration.roots.user, "app-config", TOOL_POLICIES_FILENAME),
+      userRoot === undefined
+        ? undefined
+        : join(userRoot, "app-config", TOOL_POLICIES_FILENAME),
       this.#toolLogger,
     );
     context.subscriptions.push(
@@ -388,6 +411,9 @@ export class ChatHost implements WebviewViewProvider {
     );
     this.#queueCurrentFileRefresh(window.activeTextEditor);
     this.#watchUserZone();
+    context.subscriptions.push({
+      dispose: () => this.#userZoneWatcher?.dispose(),
+    });
   }
 
   /** Adds files chosen from the Explorer or an editor to the shared chat context. */
@@ -443,9 +469,13 @@ export class ChatHost implements WebviewViewProvider {
    * configuration and says why.
    */
   #watchUserZone(): void {
+    this.#userZoneWatcher?.dispose();
+    this.#userZoneWatcher = undefined;
+    const root = this.#configuration.roots.user;
+    if (root === undefined) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const watcher = workspace.createFileSystemWatcher(
-      new RelativePattern(Uri.file(this.#configuration.roots.user), "**/*"),
+      new RelativePattern(Uri.file(root), "**/*"),
     );
     const schedule = (): void => {
       if (timer !== undefined) clearTimeout(timer);
@@ -467,13 +497,15 @@ export class ChatHost implements WebviewViewProvider {
         );
       }, USER_ZONE_DEBOUNCE_MS);
     };
-    this.#context.subscriptions.push(
-      watcher,
-      watcher.onDidChange(schedule),
-      watcher.onDidCreate(schedule),
-      watcher.onDidDelete(schedule),
-      { dispose: () => timer !== undefined && clearTimeout(timer) },
-    );
+    watcher.onDidChange(schedule);
+    watcher.onDidCreate(schedule);
+    watcher.onDidDelete(schedule);
+    this.#userZoneWatcher = {
+      dispose: () => {
+        watcher.dispose();
+        if (timer !== undefined) clearTimeout(timer);
+      },
+    };
   }
 
   async #initializeConfiguration(force: boolean): Promise<void> {
@@ -485,7 +517,6 @@ export class ChatHost implements WebviewViewProvider {
       this.#configReady = true;
       if (result.canFetchPublisherScripts)
         reachableConfigVersion = result.snapshot.version;
-      await this.#migrateLegacyPermissionPreset();
       this.#instrumentation.emit(
         "config.reloaded",
         { configSource: result.source, status: "ready" },
@@ -605,6 +636,7 @@ export class ChatHost implements WebviewViewProvider {
       this.#onProjectChanged(scope.root);
       return;
     }
+    await this.#knowledgeDiscovery.cancel();
     await this.#cancelActiveTurn();
     const store = this.#openStore(scope);
     let sessionId: string;
@@ -612,6 +644,7 @@ export class ChatHost implements WebviewViewProvider {
       sessionId =
         store.latestSession(scope.workspaceId)?.id ??
         store.createSession(scope.workspaceId).id;
+      await this.#configuration.changeProjectRoot(scope.root);
     } catch (error) {
       store.close();
       throw error;
@@ -619,6 +652,21 @@ export class ChatHost implements WebviewViewProvider {
     const previousStore = this.#store;
     this.#store = store;
     this.#projectScope = scope;
+    const userRoot = this.#configuration.roots.user;
+    this.#promptVersions = new PromptVersions(
+      userRoot === undefined
+        ? undefined
+        : join(userRoot, "prompts", PROMPT_VERSIONS_FILENAME),
+      this.#configurationLogger,
+    );
+    this.#toolCatalog = new ToolCatalogStore(
+      userRoot === undefined
+        ? undefined
+        : join(userRoot, "app-config", TOOL_POLICIES_FILENAME),
+      this.#toolLogger,
+    );
+    this.#watchUserZone();
+    this.#permissionOverride = undefined;
     this.#review.dispose();
     this.#review = this.#createReview(scope.root);
     const previousMemory = this.#memory;
@@ -634,6 +682,7 @@ export class ChatHost implements WebviewViewProvider {
     this.#queueCurrentFileRefresh(window.activeTextEditor);
     await this.#resetChatScopedState();
     await this.#publishSnapshot();
+    if (this.#configReady) await this.#publishConfigState();
     await this.#broadcast({ type: "history.changed" });
   }
 
@@ -663,6 +712,7 @@ export class ChatHost implements WebviewViewProvider {
 
   async #dispose(): Promise<void> {
     await this.#projectChange;
+    await this.#knowledgeDiscovery.cancel();
     await this.#cancelActiveTurn();
     for (const [webview, state] of this.#views) this.#detach(webview, state);
     this.#views.clear();
@@ -908,7 +958,12 @@ export class ChatHost implements WebviewViewProvider {
         store
           .searchSessions(scope.workspaceId, { query: "", limit })
           .items.map((session) => session.id),
+      syncSessions: () =>
+        this.#configReady
+          ? this.#configuration.snapshot.settings.supervisor.syncSessions
+          : undefined,
       runEvents: (sessionId) => store.listRunEvents(sessionId),
+      knowledgeEvents: () => this.#observability.queryKnowledgeEvents(),
       resolveRoute: async () => {
         if (!this.#configReady) return "Nexa configuration is not ready yet.";
         const settings = this.#configuration.snapshot.settings;
@@ -1247,7 +1302,10 @@ export class ChatHost implements WebviewViewProvider {
           return;
         }
         case "config.folder.open": {
-          const root = this.#configuration.roots[message.zone];
+          const root =
+            message.zone === "user"
+              ? this.#configuration.requireUserRoot()
+              : this.#configuration.roots.publisher;
           await mkdir(root, { recursive: true });
           await commands.executeCommand("revealFileInOS", Uri.file(root));
           return;
@@ -1343,6 +1401,58 @@ export class ChatHost implements WebviewViewProvider {
             await this.#inspectConfiguration(message.requestId),
           );
           return;
+        case "knowledge.list":
+          await this.#handleKnowledgeList(webview, message);
+          return;
+        case "knowledge.search":
+          await this.#handleKnowledgeSearch(webview, message);
+          return;
+        case "knowledge.read":
+          await this.#handleKnowledgeRead(webview, message);
+          return;
+        case "knowledge.save":
+          await this.#handleKnowledgeSave(webview, message);
+          return;
+        case "knowledge.discovery.start": {
+          const outcome = await this.#knowledgeDiscovery.start(
+            message.mode,
+            message.target,
+          );
+          if (!outcome.ok && outcome.message !== undefined)
+            await this.#post(webview, {
+              type: "action.error",
+              message: outcome.message,
+            });
+          return;
+        }
+        case "knowledge.discovery.cancel":
+          await this.#knowledgeDiscovery.cancel();
+          return;
+        case "knowledge.discovery.status": {
+          const status = this.#knowledgeDiscovery.status();
+          await this.#post(webview, {
+            type: "knowledge.discovery.status.result",
+            requestId: message.requestId,
+            active: status.active,
+            ...(status.progress === undefined
+              ? {}
+              : { progress: status.progress }),
+          });
+          return;
+        }
+        case "knowledge.openFile": {
+          const absolute = this.#knowledge.absolutePathFor(
+            message.scope,
+            message.path,
+          );
+          if (absolute === undefined)
+            throw new Error("That knowledge file path is not valid.");
+          await window.showTextDocument(Uri.file(absolute), { preview: false });
+          return;
+        }
+        case "knowledge.fullView":
+          await commands.executeCommand("nexa.openKnowledge");
+          return;
         case "settings.native.open":
           await commands.executeCommand(
             "workbench.action.openSettings",
@@ -1361,6 +1471,256 @@ export class ChatHost implements WebviewViewProvider {
     }
   }
 
+  /** Why a knowledge scope is unavailable for UI reads, or the effective settings. */
+  #knowledgeScopeAvailability(scope: "project" | "user"):
+    | {
+        readonly ok: true;
+        readonly settings: EffectiveSettings["knowledge"];
+      }
+    | {
+        readonly ok: false;
+        readonly reason: string;
+        readonly message: string;
+      } {
+    if (!this.#configReady)
+      return {
+        ok: false,
+        reason: "disabled",
+        message: "Configuration is not ready yet.",
+      };
+    const knowledge = this.#configuration.snapshot.settings.knowledge;
+    if (!knowledge.enabled || !knowledge.uiEnabled)
+      return {
+        ok: false,
+        reason: "disabled",
+        message: "Knowledge is turned off in Config › Knowledge.",
+      };
+    if (scope === "project") {
+      if (!knowledge.projectEnabled)
+        return {
+          ok: false,
+          reason: "scope-disabled",
+          message: "Project knowledge is turned off in Config › Knowledge.",
+        };
+      if (this.#projectScope.root === undefined || !workspace.isTrusted)
+        return {
+          ok: false,
+          reason: "scope-disabled",
+          message: "Open a trusted project folder to use project knowledge.",
+        };
+    } else if (!knowledge.userEnabled)
+      return {
+        ok: false,
+        reason: "scope-disabled",
+        message: "User knowledge is turned off in Config › Knowledge.",
+      };
+    return { ok: true, settings: knowledge };
+  }
+
+  #sanitizeTags(tags: readonly string[]): string[] {
+    return tags
+      .filter((tag) => tag.trim() !== "")
+      .map((tag) => tag.slice(0, 64))
+      .slice(0, 50);
+  }
+
+  async #handleKnowledgeList(
+    webview: Webview,
+    message: MessageOf<"knowledge.list">,
+  ): Promise<void> {
+    const gate = this.#knowledgeScopeAvailability(message.scope);
+    if (!gate.ok) {
+      await this.#post(webview, {
+        type: "knowledge.list.result",
+        requestId: message.requestId,
+        scope: message.scope,
+        ok: false,
+        reason: gate.reason,
+        entries: [],
+        total: 0,
+        truncated: false,
+        available: false,
+        message: gate.message,
+      });
+      return;
+    }
+    const result = await this.#knowledge.list(message.scope);
+    await this.#post(webview, {
+      type: "knowledge.list.result",
+      requestId: message.requestId,
+      scope: message.scope,
+      ok: result.ok,
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+      entries: result.entries.map((entry) => ({
+        scope: entry.scope,
+        path: entry.path,
+        ...(entry.title === undefined
+          ? {}
+          : { title: entry.title.slice(0, 300) }),
+        ...(entry.description === undefined
+          ? {}
+          : { description: entry.description.slice(0, 1_000) }),
+        ...(entry.type === undefined ? {} : { type: entry.type.slice(0, 64) }),
+        tags: this.#sanitizeTags(entry.tags),
+        bytes: entry.bytes,
+        ...(entry.modifiedAt === undefined
+          ? {}
+          : { modifiedAt: entry.modifiedAt }),
+        hasFrontmatter: entry.hasFrontmatter,
+        plainMarkdown: entry.plainMarkdown,
+      })),
+      total: result.total,
+      truncated: result.truncated,
+      available: true,
+      ...(result.ok ? {} : { message: "Knowledge could not be listed." }),
+    });
+  }
+
+  async #handleKnowledgeSearch(
+    webview: Webview,
+    message: MessageOf<"knowledge.search">,
+  ): Promise<void> {
+    const gate = this.#knowledgeScopeAvailability(message.scope);
+    if (!gate.ok) {
+      await this.#post(webview, {
+        type: "knowledge.search.result",
+        requestId: message.requestId,
+        scope: message.scope,
+        query: message.query,
+        ok: false,
+        reason: gate.reason,
+        hits: [],
+        scanned: 0,
+        truncated: false,
+        message: gate.message,
+      });
+      return;
+    }
+    const result = await this.#knowledge.searchForUi({
+      query: message.query,
+      scope: message.scope,
+      type: message.conceptType,
+    });
+    await this.#post(webview, {
+      type: "knowledge.search.result",
+      requestId: message.requestId,
+      scope: message.scope,
+      query: message.query,
+      ok: result.ok,
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+      hits: result.hits.map((hit) => ({
+        scope: hit.scope,
+        path: hit.path,
+        ...(hit.title === undefined ? {} : { title: hit.title.slice(0, 300) }),
+        ...(hit.description === undefined
+          ? {}
+          : { description: hit.description.slice(0, 1_000) }),
+        ...(hit.type === undefined ? {} : { type: hit.type.slice(0, 64) }),
+        tags: this.#sanitizeTags(hit.tags),
+        matchedIn: hit.matchedIn.slice(0, 8).map((field) => field.slice(0, 24)),
+        snippet: hit.snippet.slice(0, 500),
+      })),
+      scanned: result.scanned,
+      truncated: result.truncated,
+      ...(result.ok ? {} : { message: "Knowledge search failed." }),
+    });
+  }
+
+  async #handleKnowledgeRead(
+    webview: Webview,
+    message: MessageOf<"knowledge.read">,
+  ): Promise<void> {
+    const gate = this.#knowledgeScopeAvailability(message.scope);
+    if (!gate.ok) {
+      await this.#post(webview, {
+        type: "knowledge.read.result",
+        requestId: message.requestId,
+        scope: message.scope,
+        path: message.path,
+        ok: false,
+        reason: gate.reason,
+        tags: [],
+        bytes: 0,
+        hasFrontmatter: false,
+        message: gate.message,
+      });
+      return;
+    }
+    const result = await this.#knowledge.readForUi({
+      scope: message.scope,
+      path: message.path,
+    });
+    await this.#post(webview, {
+      type: "knowledge.read.result",
+      requestId: message.requestId,
+      scope: message.scope,
+      path: result.path ?? message.path,
+      ok: result.ok,
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+      ...(result.content === undefined
+        ? {}
+        : { content: result.content.slice(0, 200_000) }),
+      ...(result.revision === undefined ? {} : { revision: result.revision }),
+      ...(result.type === undefined
+        ? {}
+        : { conceptType: result.type.slice(0, 64) }),
+      ...(result.title === undefined
+        ? {}
+        : { title: result.title.slice(0, 300) }),
+      ...(result.description === undefined
+        ? {}
+        : { description: result.description.slice(0, 1_000) }),
+      tags: this.#sanitizeTags(result.tags),
+      bytes: result.bytes,
+      hasFrontmatter: result.hasFrontmatter,
+      ...(result.ok
+        ? {}
+        : { message: "That knowledge file could not be read." }),
+    });
+  }
+
+  async #handleKnowledgeSave(
+    webview: Webview,
+    message: MessageOf<"knowledge.save">,
+  ): Promise<void> {
+    const gate = this.#knowledgeScopeAvailability(message.scope);
+    if (!gate.ok) {
+      await this.#post(webview, {
+        type: "knowledge.save.result",
+        requestId: message.requestId,
+        scope: message.scope,
+        path: message.path,
+        ok: false,
+        reason: gate.reason,
+        message: gate.message,
+      });
+      return;
+    }
+    const result = await this.#knowledge.saveForUi({
+      scope: message.scope,
+      path: message.path,
+      content: message.content,
+      expectedRevision: message.expectedRevision,
+      reason: message.reason ?? "ui edit",
+    });
+    await this.#post(webview, {
+      type: "knowledge.save.result",
+      requestId: message.requestId,
+      scope: message.scope,
+      ...(result.path === undefined ? {} : { path: result.path }),
+      ok: result.ok,
+      ...(result.outcome === undefined ? {} : { outcome: result.outcome }),
+      ...(result.revision === undefined ? {} : { revision: result.revision }),
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+      ...(result.ok ? {} : { message: "Knowledge save was rejected." }),
+    });
+    if (result.ok)
+      await this.#broadcast({
+        type: "knowledge.changed",
+        scope: message.scope,
+      });
+  }
+
   async #startTurn(text: string): Promise<void> {
     if (
       !this.#configReady ||
@@ -1368,6 +1728,18 @@ export class ChatHost implements WebviewViewProvider {
       this.#turnStart !== undefined
     )
       return;
+    if (
+      this.#knowledgeDiscovery.active &&
+      !this.#configuration.snapshot.settings.knowledge
+        .discoveryAllowConcurrentRuns
+    ) {
+      await this.#broadcast({
+        type: "action.error",
+        message:
+          "Project knowledge discovery is running. Wait for it to finish or cancel it before sending a message.",
+      });
+      return;
+    }
     const starting = (async () => {
       // A manual compaction finishes (or fails) before the next turn reads history.
       await this.#compacting;
@@ -1851,6 +2223,7 @@ export class ChatHost implements WebviewViewProvider {
         const result = await runAgentLoop(conversation, {
           executor: agentHost,
           signal,
+          maxSteps: settings.budget.maxAgentSteps,
           governor,
           onChunk: (chunk) => consume(chunk, true),
           onInvalidCall: (_call, reason) =>
@@ -1873,7 +2246,7 @@ export class ChatHost implements WebviewViewProvider {
         });
         if (result.stopReason === "max-steps") {
           const note =
-            "\n\n_Stopped after the maximum number of agent steps. Send another message to continue._";
+            "\n\n_Stopped at the agent step limit. Change **Agent steps per turn** in Config > Budgets, or send another message to continue._";
           activeTurn.text += note;
           pendingText += note;
         } else if (
@@ -3270,6 +3643,7 @@ export class ChatHost implements WebviewViewProvider {
       configInfo: {
         version: snapshot.version.slice(0, 64),
         issues: [...snapshot.issues],
+        canSave: this.#configuration.roots.user !== undefined,
       },
       preferences: [
         ...describeHarnessPreferences(
@@ -3486,33 +3860,6 @@ export class ChatHost implements WebviewViewProvider {
     await this.#broadcast(this.#permissionStateEvent());
   }
 
-  /** Moves a preset saved by earlier versions into the user configuration zone. */
-  async #migrateLegacyPermissionPreset(): Promise<void> {
-    const stored: unknown = this.#context.globalState.get(
-      PERMISSION_PRESET_KEY,
-    );
-    if (stored === undefined) return;
-    const preset = migratePermissionPreset(stored);
-    try {
-      if (
-        preset !== undefined &&
-        !SESSION_ONLY_PRESETS.has(preset) &&
-        this.#configuration.snapshot.userSettings.agent
-          ?.defaultPermissionPreset === undefined &&
-        this.#configuration.snapshot.settings.agent.permissionPresets.includes(
-          preset,
-        )
-      )
-        await this.#configuration.savePermissionPreset(preset);
-      await this.#context.globalState.update(PERMISSION_PRESET_KEY, undefined);
-    } catch {
-      this.#configurationLogger.log(
-        "warn",
-        "agent.permission.migration.failed",
-      );
-    }
-  }
-
   /** Clears state that belongs to one chat: grants, session-only presets, attachments. */
   async #resetChatScopedState(): Promise<void> {
     if (
@@ -3622,7 +3969,7 @@ export class ChatHost implements WebviewViewProvider {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data:; style-src ${webview.cspSource}; font-src ${webview.cspSource}; worker-src ${webview.cspSource} blob:; script-src 'nonce-${nonce}';">
   <link rel="stylesheet" href="${styleUri}">
   <title>Nexa Harness</title>
 </head>
@@ -3655,6 +4002,7 @@ const PANEL_TITLES: Readonly<Record<InitialScreen, string>> = {
   history: "Nexa History",
   settings: "Nexa Settings",
   diagnostics: "Nexa Diagnostics",
+  knowledge: "Nexa Knowledge",
 };
 
 function immutableSettings(settings: EffectiveSettings): EffectiveSettings {

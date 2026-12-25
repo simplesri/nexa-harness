@@ -66,6 +66,11 @@ export type WorkerRequest =
       readonly requestId: number;
       readonly query: WorkerLogQuery;
     }
+  | {
+      readonly type: "queryEvents";
+      readonly requestId: number;
+      readonly query: WorkerEventQuery;
+    }
   | { readonly type: "close"; readonly requestId: number };
 
 export type WorkerResponse =
@@ -73,6 +78,7 @@ export type WorkerResponse =
       readonly requestId: number;
       readonly ok: true;
       readonly rows?: readonly WorkerLogRow[];
+      readonly events?: readonly WorkerEventRow[];
       readonly skipped?: number;
     }
   | {
@@ -80,6 +86,18 @@ export type WorkerResponse =
       readonly ok: false;
       readonly errorCode: string;
     };
+
+export interface WorkerEventQuery {
+  readonly types: readonly string[];
+  readonly limit: number;
+}
+
+export interface WorkerEventRow {
+  readonly eventId: string;
+  readonly type: string;
+  readonly timeMs: number;
+  readonly envelopeJson: string;
+}
 
 export interface WorkerLogRow {
   readonly logId: string;
@@ -358,6 +376,35 @@ function query(open: OpenDatabase, request: WorkerLogQuery): WorkerLogRow[] {
   }));
 }
 
+function queryEvents(
+  open: OpenDatabase,
+  request: WorkerEventQuery,
+): WorkerEventRow[] {
+  const types = request.types
+    .filter((type) => /^[a-z][a-z0-9._-]{0,95}$/u.test(type))
+    .slice(0, 32);
+  if (types.length === 0) return [];
+  const placeholders = types.map(() => "?").join(", ");
+  const rows = open.db
+    .prepare(
+      `SELECT event_id, type, time_ms, envelope_json FROM execution_events
+       WHERE type IN (${placeholders})
+       ORDER BY received_ms DESC LIMIT ?`,
+    )
+    .all(...types, Math.max(1, Math.min(5_000, request.limit))) as {
+    event_id: string;
+    type: string;
+    time_ms: number;
+    envelope_json: string;
+  }[];
+  return rows.map((row) => ({
+    eventId: row.event_id,
+    type: row.type,
+    timeMs: Number(row.time_ms),
+    envelopeJson: row.envelope_json,
+  }));
+}
+
 function errorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   if (message === "schema.newer") return "database.schema.newer";
@@ -385,6 +432,13 @@ function handle(request: WorkerRequest): WorkerResponse {
           requestId: request.requestId,
           ok: true,
           rows: query(current, request.query),
+        };
+      case "queryEvents":
+        if (current === undefined) throw new Error("not open");
+        return {
+          requestId: request.requestId,
+          ok: true,
+          events: queryEvents(current, request.query),
         };
       case "close":
         closeCurrent();

@@ -13,9 +13,9 @@ import {
 const USAGE = `Usage:
   node tools/script-release/cli.mjs keygen --out <dir> --name <release|backup>
   node tools/script-release/cli.mjs sign --dir <scripts> --key <private.pem> --version <n>
-      [--min-extension <x.y.z>] [--revoke <keyId,...>]
+      [--app <app>] [--min-extension <x.y.z>] [--revoke <keyId,...>]
   node tools/script-release/cli.mjs verify --dir <scripts> --release-key <base64>
-      [--backup-key <base64>] [--extension-version <x.y.z>]`;
+      [--app <app>] [--backup-key <base64>] [--extension-version <x.y.z>]`;
 
 function fail(message) {
   process.stderr.write(`${message}\n\n${USAGE}\n`);
@@ -59,7 +59,7 @@ async function sign(values) {
   if (!Number.isSafeInteger(snapshotVersion) || snapshotVersion < 1)
     fail("--version must be a positive integer.");
   const signed = createScriptRelease({
-    app: "nexa-harness",
+    app: values.app ?? "nexa-harness",
     snapshotVersion,
     minExtensionVersion: values["min-extension"] ?? "0.0.0",
     files: await releaseFiles(values.dir),
@@ -92,7 +92,7 @@ async function verify(values) {
         readFile(join(values.dir, ...path.split("/"))).catch(() => undefined),
     },
     {
-      app: "nexa-harness",
+      app: values.app ?? "nexa-harness",
       extensionVersion: values["extension-version"] ?? "999.0.0",
       trustedKeys,
       revokedKeyIds: new Set(),
@@ -113,6 +113,7 @@ const { values } = parseArgs({
     dir: { type: "string" },
     key: { type: "string" },
     version: { type: "string" },
+    app: { type: "string" },
     "min-extension": { type: "string" },
     revoke: { type: "string" },
     "release-key": { type: "string" },

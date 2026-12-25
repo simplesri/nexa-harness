@@ -36,8 +36,8 @@ importers:
   apps/vscode-extension:
     dependencies:
       '@nexa-commons/sdk':
-        specifier: git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c
-        version: git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c
+        specifier: git+https://github.com/simplesri/nexa-commons.git
+        version: git+https://github.com/simplesri/nexa-commons.git#e7d563ba7f4bc66ef608a9350a3e88814333146e
       '@nexa-harness/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
@@ -60,6 +60,9 @@ importers:
       '@nexa-harness/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
+      monaco-editor:
+        specifier: 0.58.0
+        version: 0.58.0
       react:
         specifier: 19.2.8
         version: 19.2.8
@@ -95,8 +98,8 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@langchain/core@1.5.6(openai@7.80.0(zod@4.1.13)))
       '@nexa-commons/sdk':
-        specifier: git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c
-        version: git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c
+        specifier: git+https://github.com/simplesri/nexa-commons.git
+        version: git+https://github.com/simplesri/nexa-commons.git#e7d563ba7f4bc66ef608a9350a3e88814333146e
       zod:
         specifier: 4.1.13
         version: 4.1.13
@@ -369,8 +372,8 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.5.6
 
-  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c':
-    resolution: {commit: 214657862888bcd1664f13fc61b155bf0a30093c, repo: https://github.com/simplesri/nexa-commons.git, type: git}
+  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#e7d563ba7f4bc66ef608a9350a3e88814333146e':
+    resolution: {commit: e7d563ba7f4bc66ef608a9350a3e88814333146e, repo: https://github.com/simplesri/nexa-commons.git, type: git}
     version: 0.1.0
 
   '@oxc-project/types@0.163.0':
@@ -514,6 +517,9 @@ packages:
   '@types/react@19.3.4':
     resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==}
 
+  '@types/trusted-types@2.0.7':
+    resolution: {integrity: sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==}
+
   '@types/vscode@1.150.0':
     resolution: {integrity: sha512-1o/yKUmMS2GUkF7dJbALShRsZT95RmYYhHgv5SVwQOO4k9owlrYprooxuzMd5KqWiUkm4lTZd7URkVu5SbFFOQ==}
 
@@ -597,6 +603,9 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
+  '@vscode/diff@0.0.2-145':
+    resolution: {integrity: sha512-atPcmNrAU4B8OsbrmqYlHbZREt//m8z52o400YA8uuvq3Be5wnmIhLoLqhMum7Jv7kRC0FE+m3WAUbaZF681wg==}
+
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
     peerDependencies:
@@ -658,6 +667,9 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  dompurify@3.4.17:
+    resolution: {integrity: sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==}
 
   es-module-lexer@2.3.2:
     resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
@@ -917,9 +929,17 @@ packages:
   magic-string@1.5.2:
     resolution: {integrity: sha512-2qRBu+k3e4ZLm5+37y3SCuyZTKnb0wu+yl31AHzCOS18Ys4KU4KRhcVb07LEGwiU7biGuHR1Bc6bWlovOUByaA==}
 
+  marked@14.0.0:
+    resolution: {integrity: sha512-uIj4+faQ+MgHgwUW1l2PsPglZLOLOT1uErt06dAPtx2kjteLAkbsd/0FiYg/MGS+i7ZKLb7w2WClxHkzOOuryQ==}
+    engines: {node: '>= 18'}
+    hasBin: true
+
   minimatch@11.0.20:
     resolution: {integrity: sha512-X7fy4MvfXcAfczUoo+PJm3HGgJQW6AeDXTjrfTSj3CQe7kWrSP34FataWix0jI5+nyhWFoLtnP9nuyKWjpOqhw==}
     engines: {node: 20 || >=22}
+
+  monaco-editor@0.58.0:
+    resolution: {integrity: sha512-Lj5hlfT4zdM5GSG9VxTHslWnwibGBvO6d9Mq/+9zmb1CkTZnib4+uAZUKl1zg+tMHRgY2OGax6hHKZNBtldR1g==}
 
   ms@2.1.3:
     resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
@@ -1477,7 +1497,7 @@ snapshots:
       - undici
       - ws
 
-  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#214657862888bcd1664f13fc61b155bf0a30093c':
+  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#e7d563ba7f4bc66ef608a9350a3e88814333146e':
     dependencies:
       yaml: 2.9.1
       zod: 4.1.13
@@ -1566,6 +1586,9 @@ snapshots:
   '@types/react@19.3.4':
     dependencies:
       csstype: 3.2.4
+
+  '@types/trusted-types@2.0.7':
+    optional: true
 
   '@types/vscode@1.150.0': {}
 
@@ -1679,6 +1702,8 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
+  '@vscode/diff@0.0.2-145': {}
+
   acorn-jsx@5.3.2(acorn@8.19.2):
     dependencies:
       acorn: 8.19.2
@@ -1729,6 +1754,10 @@ snapshots:
   deep-is@0.1.4: {}
 
   detect-libc@2.1.2: {}
+
+  dompurify@3.4.17:
+    optionalDependencies:
+      '@types/trusted-types': 2.0.7
 
   es-module-lexer@2.3.2: {}
 
@@ -1969,10 +1998,18 @@ snapshots:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
 
+  marked@14.0.0: {}
+
   minimatch@11.0.20:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.9
       brace-expansion: 5.1.6
+
+  monaco-editor@0.58.0:
+    dependencies:
+      '@vscode/diff': 0.0.2-145
+      dompurify: 3.4.17
+      marked: 14.0.0
 
   ms@2.1.3: {}
 

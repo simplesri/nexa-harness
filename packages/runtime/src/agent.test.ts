@@ -12,6 +12,7 @@ import type {
   ToolResultMessage,
 } from "./chat.js";
 import { ResourceGovernor } from "./budget.js";
+import { resolveHarnessSettings } from "./harnessSettings.js";
 import {
   decidePermission,
   effectivePermissionPolicy,
@@ -144,11 +145,28 @@ describe("runAgentLoop", () => {
       signal: new AbortController().signal,
       maxSteps: 2,
     });
+
     expect(result.stopReason).toBe("max-steps");
     expect(result.toolCalls).toBe(2);
     expect(conversation.results[0]?.[0]?.content).toContain(
       "user rejected this run_command",
     );
+  });
+
+  it("uses the resolved step limit above the legacy 24-step fallback", async () => {
+    const conversation = scripted([
+      { chunks: [], calls: [{ id: "c", name: "list_directory", args: {} }] },
+    ]);
+    const settings = resolveHarnessSettings(
+      { budget: { maxAgentSteps: 27 } },
+      undefined,
+    );
+    const result = await runAgentLoop(conversation, {
+      executor: executor(() => ({ status: "succeeded", content: "" })),
+      signal: new AbortController().signal,
+      maxSteps: settings.budget.maxAgentSteps,
+    });
+    expect(result).toMatchObject({ stopReason: "max-steps", steps: 27 });
   });
 
   it("stops before executing tools after cancellation", async () => {

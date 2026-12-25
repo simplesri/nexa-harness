@@ -35,7 +35,11 @@ export interface ConfigurationState {
   readonly voice?: readonly VoiceProviderView[] | undefined;
   readonly appearance?: { readonly theme: Theme } | undefined;
   readonly configInfo?:
-    | { readonly version: string; readonly issues: readonly ConfigIssue[] }
+    | {
+        readonly version: string;
+        readonly issues: readonly ConfigIssue[];
+        readonly canSave?: boolean | undefined;
+      }
     | undefined;
   readonly preferences?: readonly PreferenceView[] | undefined;
   readonly memoryAvailable?: boolean | undefined;

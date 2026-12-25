@@ -353,7 +353,7 @@ export function registerPaletteCommands(
 
   register("nexa.exportConfiguration", async () => {
     const { bundle, skippedSecrets } = await collectUserZone(
-      configuration.roots.user,
+      configuration.requireUserRoot(),
     );
     const target = await vscode.window.showSaveDialog({
       saveLabel: "Export Nexa Configuration",
@@ -382,6 +382,7 @@ export function registerPaletteCommands(
   });
 
   register("nexa.importConfiguration", async () => {
+    const userRoot = configuration.requireUserRoot();
     const selection = await vscode.window.showOpenDialog({
       openLabel: "Import Nexa Configuration",
       canSelectMany: false,
@@ -414,7 +415,11 @@ export function registerPaletteCommands(
       "Import",
     );
     if (confirmed !== "Import") return;
-    const written = await applyConfigBundle(configuration.roots.user, bundle);
+    if (configuration.requireUserRoot() !== userRoot)
+      throw new Error(
+        "The project changed. Retry the import in the active project.",
+      );
+    const written = await applyConfigBundle(userRoot, bundle);
     logger.log("info", "configuration.imported", { count: written });
     if (isReady()) {
       await configuration.refreshUserSettings().catch(() => undefined);

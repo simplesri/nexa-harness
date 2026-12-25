@@ -2,6 +2,8 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { AcceptedEvent, SinkHealth } from "@nexa-harness/runtime";
 import type {
+  WorkerEventQuery,
+  WorkerEventRow,
   WorkerEventRecord,
   WorkerLogQuery,
   WorkerLogRecord,
@@ -190,6 +192,30 @@ export class DatabaseSink {
       }
     });
     return rows;
+  }
+
+  /** Queries persisted execution events by type after flushing the queue. */
+  async queryEvents(
+    location: DatabaseLocation,
+    query: WorkerEventQuery,
+  ): Promise<readonly WorkerEventRow[] | undefined> {
+    if (this.#closed) return undefined;
+    await this.flush();
+    let events: readonly WorkerEventRow[] | undefined;
+    await this.#serialize(async () => {
+      try {
+        await this.#ensureOpen(location);
+        const response = await this.#request({
+          type: "queryEvents",
+          requestId: 0,
+          query,
+        });
+        events = response.ok ? (response.events ?? []) : undefined;
+      } catch {
+        events = undefined;
+      }
+    });
+    return events;
   }
 
   flush(): Promise<void> {

@@ -6,7 +6,12 @@ import {
   formatKnowledgeSaveResult,
   formatKnowledgeSearchResult,
   knowledgeTelemetryRecord,
+  resolveKnowledgeLocation,
+  type KnowledgeListResult,
+  type KnowledgeReadResult,
+  type KnowledgeSaveResult,
   type KnowledgeScope,
+  type KnowledgeSearchResult,
 } from "@nexa-commons/sdk/knowledge";
 import { projectIdOf } from "@nexa-commons/sdk/memory";
 import type { AgentMode, Instrumentation } from "@nexa-harness/runtime";
@@ -36,16 +41,29 @@ export interface KnowledgeServiceOptions {
   readonly now?: () => number;
 }
 
+export type KnowledgeTelemetrySource = "agent" | "ui";
+
+type KnowledgeServiceEventType =
+  | "knowledge.search"
+  | "knowledge.read"
+  | "knowledge.save"
+  | "knowledge.error"
+  | "knowledge.ui.open"
+  | "knowledge.ui.document.edit"
+  | "knowledge.ui.document.save"
+  | "knowledge.ui.refresh";
+
 const DEFAULT_APP_HOME = () => join(homedir(), ".nexa");
 
 /**
- * Adapts the shared NexaCommons OKF knowledge service to the harness tool port.
+ * Adapts the shared NexaCommons OKF knowledge service to the harness tool
+ * port and the Knowledge tab's document service.
  *
  * Knowledge lives under `%USERPROFILE%\.nexa\knowledge\{user,projects\<projectId>}`
- * â€” never in the project folder and never in the publisher-synced config tree.
+ * — never in the project folder and never in the publisher-synced config tree.
  * Each call re-reads settings and the active project, so disabling retrieval or
  * saving applies mid-turn and a project switch changes the bound project id.
- * Events carry counts, sizes, timings and outcome only â€” never file content.
+ * Events carry counts, sizes, timings and outcome only — never file content.
  */
 export class KnowledgeToolService implements KnowledgeToolPort {
   readonly #options: KnowledgeServiceOptions;
@@ -60,14 +78,24 @@ export class KnowledgeToolService implements KnowledgeToolPort {
     return join(this.#options.appHome ?? DEFAULT_APP_HOME(), "knowledge");
   }
 
-  #service(): KnowledgeService {
-    const settings = this.#options.settings();
+  /** Stable project id of the active trusted project, or undefined without one. */
+  projectId(): string | undefined {
     const projectRoot = this.#options.projectRoot();
+    return projectRoot === undefined ? undefined : projectIdOf(projectRoot);
+  }
+
+  #service(override?: {
+    readonly root?: string;
+    readonly projectId?: string | undefined;
+  }): KnowledgeService {
+    const settings = this.#options.settings();
+    const projectId =
+      override !== undefined && "projectId" in override
+        ? override.projectId
+        : this.projectId();
     return new KnowledgeService({
-      root: this.root,
-      ...(projectRoot === undefined
-        ? {}
-        : { projectId: projectIdOf(projectRoot) }),
+      root: override?.root ?? this.root,
+      ...(projectId === undefined ? {} : { projectId }),
       config: {
         enabled: settings.enabled,
         userKnowledgeEnabled: settings.userEnabled,
@@ -75,17 +103,35 @@ export class KnowledgeToolService implements KnowledgeToolPort {
         captureEnabled: settings.captureEnabled,
         retrievalEnabled: settings.retrievalEnabled,
         searchLimit: settings.searchLimit,
-        root: this.root,
+        root: override?.root ?? this.root,
       },
     });
   }
 
+  /**
+   * A service bound to one project root and project id, so a discovery run
+   * cannot write into a project that became active while it was running.
+   */
+  boundService(projectRoot: string): KnowledgeService {
+    return this.#service({
+      projectId: projectIdOf(projectRoot),
+    });
+  }
+
+  /** Absolute location of an authorized scope file, or undefined when invalid. */
+  absolutePathFor(scope: KnowledgeScope, path: string): string | undefined {
+    const location = resolveKnowledgeLocation(
+      this.root,
+      scope,
+      this.projectId(),
+      path,
+    );
+    if (location === undefined) return undefined;
+    return join(location.directory, ...location.segments);
+  }
+
   #emit(
-    type:
-      | "knowledge.search"
-      | "knowledge.read"
-      | "knowledge.save"
-      | "knowledge.error",
+    type: KnowledgeServiceEventType,
     payload: Readonly<Record<string, unknown>>,
   ): void {
     this.#options.instrumentation.emit(
@@ -96,35 +142,49 @@ export class KnowledgeToolService implements KnowledgeToolPort {
       >,
       { source: "storage.knowledge" },
     );
-    const level = type === "knowledge.error" ? "warn" : "info";
-    this.#options.logger.log(level, type, {
-      ...(typeof payload["scope"] === "string"
-        ? { operation: payload["scope"] }
-        : {}),
-      ...(typeof payload["bytes"] === "number"
-        ? { count: payload["bytes"] }
-        : {}),
-      ...(typeof payload["durationMs"] === "number"
-        ? { durationMs: payload["durationMs"] }
-        : {}),
-      ...(typeof payload["outcome"] === "string" &&
-      /^[a-z][a-z0-9._-]{0,95}$/u.test(payload["outcome"])
-        ? { reason: payload["outcome"] }
-        : {}),
-      ...(typeof payload["errorCode"] === "string" &&
-      /^[a-z][a-z0-9._-]{0,95}$/u.test(payload["errorCode"])
-        ? { errorCode: payload["errorCode"] }
-        : {}),
-    });
+    const level =
+      type === "knowledge.error" || type === "knowledge.ui.document.edit"
+        ? "warn"
+        : "info";
+    const code = (value: unknown): string | undefined =>
+      typeof value === "string" && /^[a-z][a-z0-9._-]{0,95}$/u.test(value)
+        ? value
+        : undefined;
+    const fields: Record<string, string | number> = {};
+    if (typeof payload["scope"] === "string") fields["operation"] = payload["scope"];
+    if (typeof payload["bytes"] === "number") fields["count"] = payload["bytes"];
+    if (typeof payload["durationMs"] === "number")
+      fields["durationMs"] = payload["durationMs"];
+    const source = code(payload["source"]);
+    if (source !== undefined) fields["reason"] = source;
+    const outcome = code(payload["outcome"]);
+    if (outcome !== undefined) fields["reason"] = outcome;
+    const errorCode = code(payload["errorCode"]);
+    if (errorCode !== undefined) fields["errorCode"] = errorCode;
+    this.#options.logger.log(level, type, fields);
   }
 
-  async search(input: {
-    readonly query: string;
-    readonly scope: "project" | "user" | "both";
-    readonly type: string | undefined;
-    readonly limit: number | undefined;
-  }): Promise<PortResult> {
+  async #searchInternal(
+    input: {
+      readonly query: string;
+      readonly scope: "project" | "user" | "both";
+      readonly type: string | undefined;
+      readonly limit?: number | undefined;
+    },
+    source: KnowledgeTelemetrySource,
+  ): Promise<KnowledgeSearchResult> {
     const started = this.#now();
+    const finish = (
+      partial: Partial<KnowledgeSearchResult> & { readonly ok: boolean },
+    ): KnowledgeSearchResult => ({
+      reason: undefined,
+      hits: [],
+      scanned: 0,
+      truncated: false,
+      durationMs: Math.max(0, Math.round(this.#now() - started)),
+      engine: "none",
+      ...partial,
+    });
     try {
       const result = await this.#service().search({
         query: input.query,
@@ -136,39 +196,52 @@ export class KnowledgeToolService implements KnowledgeToolPort {
         operation: "search",
         scope: input.scope,
         matches: result.hits.length,
-        durationMs: Math.max(0, Math.round(this.#now() - started)),
+        durationMs: result.durationMs,
         status: result.ok ? "ok" : (result.reason ?? "failed"),
+        source,
         ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
       });
-      return {
-        ok: result.ok,
-        content: formatKnowledgeSearchResult(result, input.query),
-        detail: result.ok
-          ? `${result.hits.length} of ${result.scanned} files via ${result.engine}`
-          : `knowledge ${result.reason ?? "failed"}`,
-      };
+      return result;
     } catch {
       this.#emit("knowledge.error", {
         operation: "search",
         scope: input.scope,
         durationMs: Math.max(0, Math.round(this.#now() - started)),
         status: "failed",
+        source,
         errorCode: "knowledge.search.exception",
       });
-      return {
-        ok: false,
-        content: "Knowledge search failed unexpectedly.",
-        detail: "knowledge search failed",
-      };
+      return finish({ ok: false, reason: "io-error" });
     }
   }
 
-  async read(input: {
-    readonly scope: "project" | "user";
-    readonly path: string;
-    readonly maxBytes: number | undefined;
-  }): Promise<PortResult> {
+  async #readInternal(
+    input: {
+      readonly scope: "project" | "user";
+      readonly path: string;
+      readonly maxBytes: number | undefined;
+    },
+    source: KnowledgeTelemetrySource,
+  ): Promise<KnowledgeReadResult> {
     const started = this.#now();
+    const fail = (
+      reason: KnowledgeReadResult["reason"],
+    ): KnowledgeReadResult => ({
+      ok: false,
+      reason,
+      scope: input.scope satisfies KnowledgeScope,
+      path: input.path,
+      content: undefined,
+      bytes: 0,
+      estimatedTokens: 0,
+      revision: undefined,
+      type: undefined,
+      title: undefined,
+      description: undefined,
+      tags: [],
+      hasFrontmatter: false,
+      durationMs: Math.max(0, Math.round(this.#now() - started)),
+    });
     try {
       const result = await this.#service().read({
         scope: input.scope satisfies KnowledgeScope,
@@ -181,17 +254,22 @@ export class KnowledgeToolService implements KnowledgeToolPort {
         fileId: input.path,
         bytes: result.bytes,
         estimatedTokens: result.estimatedTokens,
-        durationMs: Math.max(0, Math.round(this.#now() - started)),
+        durationMs: result.durationMs,
         status: result.ok ? "ok" : (result.reason ?? "failed"),
+        source,
         ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
       });
-      return {
-        ok: result.ok,
-        content: formatKnowledgeReadResult(result),
-        detail: result.ok
-          ? `${result.bytes} bytes`
-          : `knowledge ${result.reason ?? "failed"}`,
-      };
+      if (source === "ui")
+        this.#emit("knowledge.ui.open", {
+          operation: "open",
+          scope: input.scope,
+          fileId: input.path,
+          durationMs: result.durationMs,
+          status: result.ok ? "ok" : (result.reason ?? "failed"),
+          source,
+          ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
+        });
+      return result;
     } catch {
       this.#emit("knowledge.error", {
         operation: "read",
@@ -199,25 +277,35 @@ export class KnowledgeToolService implements KnowledgeToolPort {
         fileId: input.path,
         durationMs: Math.max(0, Math.round(this.#now() - started)),
         status: "failed",
+        source,
         errorCode: "knowledge.read.exception",
       });
-      return {
-        ok: false,
-        content: "Knowledge read failed unexpectedly.",
-        detail: "knowledge read failed",
-      };
+      return fail("io-error");
     }
   }
 
-  async save(input: {
-    readonly scope: "project" | "user";
-    readonly path: string;
-    readonly content: string;
-    readonly expectedRevision: string | undefined;
-    readonly reason: string | undefined;
-  }): Promise<PortResult> {
+  async #saveInternal(
+    input: {
+      readonly scope: "project" | "user";
+      readonly path: string;
+      readonly content: string;
+      readonly expectedRevision: string | undefined;
+      readonly reason: string | undefined;
+      readonly createOnly: boolean;
+    },
+    source: KnowledgeTelemetrySource,
+  ): Promise<KnowledgeSaveResult> {
     const started = this.#now();
-    const createOnly = this.#options.mode() !== "agent";
+    const fail = (reason: KnowledgeSaveResult["reason"]): KnowledgeSaveResult => ({
+      ok: false,
+      reason,
+      outcome: undefined,
+      scope: input.scope satisfies KnowledgeScope,
+      path: input.path,
+      revision: undefined,
+      bytes: 0,
+      durationMs: Math.max(0, Math.round(this.#now() - started)),
+    });
     try {
       const result = await this.#service().save({
         scope: input.scope,
@@ -227,7 +315,7 @@ export class KnowledgeToolService implements KnowledgeToolPort {
           ? {}
           : { expectedRevision: input.expectedRevision }),
         ...(input.reason === undefined ? {} : { reason: input.reason }),
-        ...(createOnly ? { createOnly: true } : {}),
+        ...(input.createOnly ? { createOnly: true } : {}),
       });
       this.#emit("knowledge.save", {
         operation: "save",
@@ -237,17 +325,40 @@ export class KnowledgeToolService implements KnowledgeToolPort {
           ? (result.outcome ?? "no-op")
           : (result.reason ?? "failed"),
         bytes: result.bytes,
-        durationMs: Math.max(0, Math.round(this.#now() - started)),
+        durationMs: result.durationMs,
         status: result.ok ? "ok" : "rejected",
+        source,
         ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
       });
-      return {
-        ok: result.ok,
-        content: formatKnowledgeSaveResult(result),
-        detail: result.ok
-          ? `${result.outcome ?? "saved"} ${input.path}`
-          : `knowledge ${result.reason ?? "rejected"}`,
-      };
+      if (source === "ui") {
+        if (input.expectedRevision !== undefined)
+          this.#emit("knowledge.ui.document.edit", {
+            operation: "edit",
+            scope: input.scope,
+            fileId: input.path,
+            outcome: result.ok
+              ? (result.outcome ?? "no-op")
+              : (result.reason ?? "failed"),
+            status: result.ok ? "ok" : "rejected",
+            durationMs: result.durationMs,
+            source,
+            ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
+          });
+        this.#emit("knowledge.ui.document.save", {
+          operation: "save",
+          scope: input.scope,
+          fileId: input.path,
+          bytes: result.bytes,
+          outcome: result.ok
+            ? (result.outcome ?? "no-op")
+            : (result.reason ?? "failed"),
+          status: result.ok ? "ok" : "rejected",
+          durationMs: result.durationMs,
+          source,
+          ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
+        });
+      }
+      return result;
     } catch {
       this.#emit("knowledge.error", {
         operation: "save",
@@ -255,13 +366,131 @@ export class KnowledgeToolService implements KnowledgeToolPort {
         fileId: input.path,
         durationMs: Math.max(0, Math.round(this.#now() - started)),
         status: "failed",
+        source,
         errorCode: "knowledge.save.exception",
+      });
+      return fail("io-error");
+    }
+  }
+
+  /** Lists one scope's Markdown metadata for the Knowledge tab; never needs an LLM. */
+  async list(scope: KnowledgeScope): Promise<KnowledgeListResult> {
+    const started = this.#now();
+    try {
+      const result = await this.#service().list({ scope });
+      this.#emit("knowledge.ui.refresh", {
+        operation: "list",
+        scope,
+        count: result.entries.length,
+        durationMs: result.durationMs,
+        status: result.ok ? "ok" : (result.reason ?? "failed"),
+        source: "ui",
+        ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
+      });
+      return result;
+    } catch {
+      const durationMs = Math.max(0, Math.round(this.#now() - started));
+      this.#emit("knowledge.error", {
+        operation: "list",
+        scope,
+        durationMs,
+        status: "failed",
+        source: "ui",
+        errorCode: "knowledge.list.exception",
       });
       return {
         ok: false,
-        content: "Knowledge save failed unexpectedly.",
-        detail: "knowledge save failed",
+        reason: "io-error",
+        scope,
+        entries: [],
+        total: 0,
+        truncated: false,
+        durationMs,
       };
     }
+  }
+
+  /** Raw search for the Knowledge tab. */
+  async searchForUi(input: {
+    readonly query: string;
+    readonly scope: KnowledgeScope;
+    readonly type: string | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<KnowledgeSearchResult> {
+    return this.#searchInternal(input, "ui");
+  }
+
+  /** Raw read for the Knowledge tab. */
+  async readForUi(input: {
+    readonly scope: KnowledgeScope;
+    readonly path: string;
+  }): Promise<KnowledgeReadResult> {
+    return this.#readInternal(
+      { scope: input.scope, path: input.path, maxBytes: undefined },
+      "ui",
+    );
+  }
+
+  /** Raw save for the Knowledge tab; user edits may update existing files in any mode. */
+  async saveForUi(input: {
+    readonly scope: KnowledgeScope;
+    readonly path: string;
+    readonly content: string;
+    readonly expectedRevision: string | undefined;
+    readonly reason: string | undefined;
+  }): Promise<KnowledgeSaveResult> {
+    return this.#saveInternal(
+      { ...input, scope: input.scope, createOnly: false },
+      "ui",
+    );
+  }
+
+  async search(input: {
+    readonly query: string;
+    readonly scope: "project" | "user" | "both";
+    readonly type: string | undefined;
+    readonly limit: number | undefined;
+  }): Promise<PortResult> {
+    const result = await this.#searchInternal(input, "agent");
+    return {
+      ok: result.ok,
+      content: formatKnowledgeSearchResult(result, input.query),
+      detail: result.ok
+        ? `${result.hits.length} of ${result.scanned} files via ${result.engine}`
+        : `knowledge ${result.reason ?? "failed"}`,
+    };
+  }
+
+  async read(input: {
+    readonly scope: "project" | "user";
+    readonly path: string;
+    readonly maxBytes: number | undefined;
+  }): Promise<PortResult> {
+    const result = await this.#readInternal(input, "agent");
+    return {
+      ok: result.ok,
+      content: formatKnowledgeReadResult(result),
+      detail: result.ok
+        ? `${result.bytes} bytes`
+        : `knowledge ${result.reason ?? "failed"}`,
+    };
+  }
+
+  async save(input: {
+    readonly scope: "project" | "user";
+    readonly path: string;
+    readonly content: string;
+    readonly expectedRevision: string | undefined;
+    readonly reason: string | undefined;
+  }): Promise<PortResult> {
+    const createOnly = this.#options.mode() !== "agent";
+    const result = await this.#saveInternal({ ...input, createOnly }, "agent");
+    return {
+      ok: result.ok,
+      content: formatKnowledgeSaveResult(result),
+      detail: result.ok
+        ? `${result.outcome ?? "saved"} ${input.path}`
+        : `knowledge ${result.reason ?? "rejected"}`,
+    };
   }
 }

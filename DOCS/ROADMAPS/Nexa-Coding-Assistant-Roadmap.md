@@ -194,6 +194,14 @@ See `DOCS/DEV_LOG/20261222_1233_usage-billing-context-strip.md`.
 
 ### Phase 7 — Execution visibility and advanced harness
 
+**Agent step limit:** The Agent chat and Project Knowledge Discovery loops read
+`budget.maxAgentSteps` from the validated run snapshot (default 24, range
+1–200). It is separate from the resource governor's time, tool-call, and token
+budgets. See the [step-limit dev log](../DEV_LOG/20261224_1535_configurable-agent-step-limit.md).
+The Supervisor's project-wide scan depth is the `supervisor.syncSessions`
+preference (default 200, range 10–2000); see the
+[scan-depth dev log](../DEV_LOG/20261224_1547_configurable-supervisor-scan-depth.md).
+
 **Depends on:** Phases 3, 5 and 6.
 
 **Deliver:** editor-area execution timeline and React Flow graphs for supported multi-agent/graph runs, with node status, budgets, artifacts and navigation; native graph/checkpoint recovery where supported; and a resource governor for context, tokens, cost, time and concurrency. The runtime owns generic run/session lifecycle, versioned artifacts, authorized event projection, and parent/child budget accounting; the application owns coding workflows. Advanced screens use the same authoritative event stream, not a second runtime.

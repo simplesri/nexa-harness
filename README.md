@@ -36,19 +36,21 @@ In Agent mode the model can list enabled skills and request just the guidance it
 
 ### Harness settings: context, budgets and memory
 
-**Config** groups these as **Context**, **Budgets**, **MCP servers**, **Skills** and **Memory**, searchable with the rest. Each value shows whether it comes from **Default**, **Publisher** or **Your setting**; editing writes only that key to `user\settings.json`, and **Reset** removes your override. Changes apply from the next turn. Values outside the allowed range are rejected in the field and again by the host.
+**Config** groups these as **Context**, **Budgets**, **MCP servers**, **Skills**, **Memory** and **Supervisor**, searchable with the rest. Each value shows whether it comes from **Default**, **Publisher** or **Your setting**; editing writes only that key to `user\settings.json`, and **Reset** removes your override. Changes apply from the next turn. Values outside the allowed range are rejected in the field and again by the host.
 
-| Section | Keys (`user\settings.json`)                                                                       |
-| ------- | ------------------------------------------------------------------------------------------------- |
-| Context | `context.autoCompact`, `context.compactThresholdPercent`, `context.keepRecentMessages`            |
-| Budgets | `budget.maxTurnSeconds`, `budget.maxToolCalls`, `budget.maxTurnTokens`, `budget.maxSessionTokens` |
-| Memory  | `memory.enabled` (your consent; user file only), `memory.retentionDays`, `memory.recallResults`   |
-| MCP     | `mcp.callTimeoutSeconds`                                                                          |
+| Section    | Keys (`user\settings.json`)                                                                                               |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Context    | `context.autoCompact`, `context.compactThresholdPercent`, `context.keepRecentMessages`                                    |
+| Budgets    | `budget.maxTurnSeconds`, `budget.maxAgentSteps`, `budget.maxToolCalls`, `budget.maxTurnTokens`, `budget.maxSessionTokens` |
+| Memory     | `memory.enabled` (your consent; user file only), `memory.retentionDays`, `memory.recallResults`                           |
+| MCP        | `mcp.callTimeoutSeconds`                                                                                                  |
+| Supervisor | `supervisor.syncSessions`                                                                                                 |
 
 The publisher can set the same keys (except `memory.enabled`) plus `memory.available: false` to turn memory off for the app. The publisher config schema is strict, so add these sections to the published `app-config.json` only after users have an extension build that includes them.
 
 - **Context and compaction.** The model strip shows `~N context (est.) · P%` when the model's context window is known; it is a character-based estimate, labelled as such. **Compact** (or automatic compaction before a turn once the threshold is reached) asks the selected model to summarize older messages, keeping the newest messages verbatim. The summary replaces those messages in later prompts only; the full history stays in History. Compaction uses tokens, which are counted in the chat total. It never runs during a turn, and a failure leaves the conversation unchanged and is reported. Automatic compaction is skipped when the model has no declared context window.
-- **Budgets.** An Agent turn stops cleanly at its time, tool-call or token limit and says which. All turns and compactions in a chat share the per-chat token budget; when it is used up, start a new chat or raise the limit. Budgets count provider-reported tokens only; requests that report no usage are counted separately, and cost is shown as unknown rather than zero.
+- **Budgets.** **Agent steps per turn** (`budget.maxAgentSteps`, default 24, range 1–200) limits model rounds in both Agent chat and Project Knowledge Discovery. Each round can make several tool calls; the time, tool-call and token budgets still apply independently. All turns and compactions in a chat share the per-chat token budget; when it is used up, start a new chat or raise the limit. Budgets count provider-reported tokens only; requests that report no usage are counted separately, and cost is shown as unknown rather than zero.
+- **Supervisor.** **Conversations scanned per report** (`supervisor.syncSessions`, default 200, range 10–2000) sets how many of the project's newest conversations a Supervisor report or re-score reads. It applies to the next report.
 - **Memory.** Off by default. With **Use local memory** on, Agent can recall saved project or user memories (cited with ID, scope and date) and, subject to approval, save new ones. Project memory lives in `<project>\.nexa\data\memory` (trusted workspaces only); user memory lives in the extension's global storage. Nothing is uploaded. Content that looks like a credential is refused. In Settings you can list, edit, pin, delete or clear memories by scope (clearing asks twice). Unpinned memories older than the retention period are deleted. Turning memory off stops recall and saving immediately; existing records stay until you delete them.
 
 ## Development

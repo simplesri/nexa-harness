@@ -1,9 +1,12 @@
-import { cp, lstat, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { cp, lstat, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import * as vscode from "vscode";
 import {
+  ensureConfigGroups,
   fetchPublisherFolderManifest,
+  projectConfigRoot,
+  publisherConfigRoot,
   resolvePublisherFolderRoot,
   versionFolderSync,
 } from "@nexa-commons/sdk/config";
@@ -53,14 +56,10 @@ import { type Logger } from "./logging.js";
 export const APP_NAMESPACE = "nexa-harness";
 export const PUBLISHER_BASE_URL =
   "https://flex-coding-agent-config.sriyell.workers.dev/config";
-const CONFIGS_HOME = join(homedir(), ".nexa", "configs");
+const APP_HOME = join(homedir(), ".nexa");
 /** The synced publisher tree; replaced wholesale by each sync. */
-export const PUBLISHER_ROOT = join(CONFIGS_HOME, APP_NAMESPACE);
-/** The user zone; same layout as the publisher tree, never touched by sync. */
-export const USER_ROOT = join(CONFIGS_HOME, "user");
-/** Before 0.4.0 both zones lived here, with the user zone nested in `user/`. */
-const LEGACY_ROOT = join(CONFIGS_HOME, "apps", APP_NAMESPACE);
-const USER_SETTINGS_PATH = join(USER_ROOT, "settings.json");
+export const PUBLISHER_ROOT = publisherConfigRoot(APP_HOME);
+const USER_SETTINGS_FILE = "settings.json";
 const PROVIDER_SECRET_PREFIX = "nexa-harness.provider.";
 const DISMISSED_VERSION_KEY = "nexa-harness.dismissedPublisherVersion";
 const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -117,11 +116,17 @@ export class ConfigurationService {
   );
   #snapshot: ConfigSnapshot | undefined;
   #settingsUpdate: Promise<void> = Promise.resolve();
+  #userRoot: string | undefined;
 
-  constructor(context: vscode.ExtensionContext, logger: Logger) {
+  constructor(
+    context: vscode.ExtensionContext,
+    logger: Logger,
+    projectRoot?: string,
+  ) {
     this.#globalState = context.globalState;
     this.#secrets = context.secrets;
     this.#logger = logger;
+    this.#userRoot = projectConfigRoot(APP_HOME, projectRoot);
     const version: unknown = context.extension.packageJSON?.version;
     this.#extensionVersion = typeof version === "string" ? version : "0.0.0";
   }
@@ -137,7 +142,8 @@ export class ConfigurationService {
     readonly source: "publisher" | "cached";
     readonly canFetchPublisherScripts: boolean;
   }> {
-    await this.#migrateLegacyLayout();
+    await ensureConfigGroups(this.#configsRoot);
+    if (this.#userRoot !== undefined) await ensureConfigGroups(this.#userRoot);
     this.#logger.log("info", "publisher.sync.started");
     let syncError: unknown;
     let remoteAvailable = false;
@@ -190,7 +196,8 @@ export class ConfigurationService {
           pendingPublisherUpdate = false;
           this.#logger.log("info", "publisher.sync.applied");
         },
-        preservedZone: "user",
+        publisherOnly: true,
+        backupsRoot: join(APP_HOME, "configs-backups"),
       });
     } catch (error) {
       syncError = error;
@@ -198,7 +205,7 @@ export class ConfigurationService {
     }
 
     try {
-      this.#snapshot = await this.#loadSnapshot();
+      this.#snapshot = await this.#loadSnapshot(this.#userRoot);
       const source = remoteAvailable ? "publisher" : "cached";
       this.#logger.log("info", `publisher.config.ready.${source}`);
       return {
@@ -234,7 +241,7 @@ export class ConfigurationService {
   /** Sets or clears (with `null`) one user harness preference. */
   savePreference(
     key: HarnessPreferenceKey,
-    value: number | boolean | null,
+    value: number | boolean | string | null,
   ): Promise<ConfigSnapshot> {
     return this.#updateSettings(({ settings, userSettings }) => {
       if (
@@ -285,7 +292,7 @@ export class ConfigurationService {
 
     try {
       const text = await readContainedFile(
-        pinned.source === "user" ? USER_ROOT : this.#configsRoot,
+        pinned.source === "user" ? this.requireUserRoot() : this.#configsRoot,
         ["skills", pinned.id, "SKILL.md"],
         { maxBytes: MAX_SKILL_BYTES },
       );
@@ -356,8 +363,35 @@ export class ConfigurationService {
   }
 
   /** Absolute paths of the two configuration zones. */
-  get roots(): { readonly publisher: string; readonly user: string } {
-    return { publisher: this.#configsRoot, user: USER_ROOT };
+  get roots(): { readonly publisher: string; readonly user?: string } {
+    return {
+      publisher: this.#configsRoot,
+      ...(this.#userRoot === undefined ? {} : { user: this.#userRoot }),
+    };
+  }
+
+  requireUserRoot(): string {
+    if (this.#userRoot === undefined)
+      throw new Error(
+        "Open or select a project folder to change configuration.",
+      );
+    return this.#userRoot;
+  }
+
+  async changeProjectRoot(projectRoot: string | undefined): Promise<void> {
+    const root = projectConfigRoot(APP_HOME, projectRoot);
+    if (root === this.#userRoot) return;
+    const change = this.#settingsUpdate.then(async () => {
+      if (root !== undefined) await ensureConfigGroups(root);
+      if (this.#snapshot !== undefined)
+        this.#snapshot = await this.#loadSnapshot(root);
+      this.#userRoot = root;
+    });
+    this.#settingsUpdate = change.then(
+      () => undefined,
+      () => undefined,
+    );
+    await change;
   }
 
   /**
@@ -367,18 +401,20 @@ export class ConfigurationService {
    * entries still arrive.
    */
   async ensureUserFile(group: ConfigFileGroup, id?: string): Promise<string> {
+    const userRoot = this.requireUserRoot();
+    const settingsPath = join(userRoot, USER_SETTINGS_FILE);
     const snapshot = this.#requireSnapshot();
     switch (group) {
       case "settings": {
-        if (!(await exists(USER_SETTINGS_PATH)))
+        if (!(await exists(settingsPath)))
           await atomicWrite(
-            USER_SETTINGS_PATH,
+            settingsPath,
             `${JSON.stringify(snapshot.userSettings, null, 2)}\n`,
           );
-        return USER_SETTINGS_PATH;
+        return settingsPath;
       }
       case "models": {
-        const path = join(USER_ROOT, MODELS_FILENAME);
+        const path = join(userRoot, MODELS_FILENAME);
         if (!(await exists(path)))
           await atomicWrite(
             path,
@@ -389,11 +425,11 @@ export class ConfigurationService {
       case "prompts": {
         const promptId = requireId(id);
         const userFile = snapshot.prompts.files.user[promptId];
-        if (userFile !== undefined) return join(USER_ROOT, "prompts", userFile);
+        if (userFile !== undefined) return join(userRoot, "prompts", userFile);
         const publisherFile = snapshot.prompts.files.publisher[promptId];
         if (publisherFile === undefined)
           throw new Error("This prompt is no longer in the configuration.");
-        const target = join(USER_ROOT, "prompts", publisherFile);
+        const target = join(userRoot, "prompts", publisherFile);
         if (!(await exists(target))) {
           const text = await readContainedFile(
             this.#configsRoot,
@@ -406,7 +442,7 @@ export class ConfigurationService {
       }
       case "skills": {
         const skillId = requireId(id);
-        const target = join(USER_ROOT, "skills", skillId, "SKILL.md");
+        const target = join(userRoot, "skills", skillId, "SKILL.md");
         if (await exists(target)) return target;
         const skill = snapshot.settings.skills.find(
           (entry) => entry.id === skillId,
@@ -431,7 +467,7 @@ export class ConfigurationService {
         return target;
       }
       case "mcpServers": {
-        const path = join(USER_ROOT, MCP_FILENAME);
+        const path = join(userRoot, MCP_FILENAME);
         if (id === undefined) return this.#ensureJson(path, { servers: [] });
         const user = snapshot.folders.mcp?.user;
         if (user?.servers.some((server) => server.id === id) === true)
@@ -470,9 +506,9 @@ export class ConfigurationService {
         return path;
       }
       case "voice": {
-        const path = join(USER_ROOT, VOICE_FILENAME);
+        const path = join(userRoot, VOICE_FILENAME);
         const issues = new ConfigIssues();
-        const user = await readZoneVoice(USER_ROOT, "user", issues);
+        const user = await readZoneVoice(userRoot, "user", issues);
         const empty = {
           schemaVersion: 1,
           catalogVersion: "user",
@@ -521,28 +557,30 @@ export class ConfigurationService {
     group: ConfigFileGroup,
     id?: string,
   ): Promise<ConfigSnapshot> {
+    const userRoot = this.requireUserRoot();
+    const settingsPath = join(userRoot, USER_SETTINGS_FILE);
     const snapshot = this.#requireSnapshot();
     switch (group) {
       case "settings":
-        await rm(USER_SETTINGS_PATH, { force: true });
+        await rm(settingsPath, { force: true });
         break;
       case "models":
-        await rm(join(USER_ROOT, MODELS_FILENAME), { force: true });
+        await rm(join(userRoot, MODELS_FILENAME), { force: true });
         break;
       case "prompts": {
         const file = snapshot.prompts.files.user[requireId(id)];
         if (file !== undefined)
-          await rm(join(USER_ROOT, "prompts", file), { force: true });
+          await rm(join(userRoot, "prompts", file), { force: true });
         break;
       }
       case "skills":
-        await rm(join(USER_ROOT, "skills", requireId(id)), {
+        await rm(join(userRoot, "skills", requireId(id)), {
           recursive: true,
           force: true,
         });
         break;
       case "mcpServers": {
-        const path = join(USER_ROOT, MCP_FILENAME);
+        const path = join(userRoot, MCP_FILENAME);
         if (id === undefined) {
           await rm(path, { force: true });
           break;
@@ -559,12 +597,12 @@ export class ConfigurationService {
         break;
       }
       case "voice": {
-        const path = join(USER_ROOT, VOICE_FILENAME);
+        const path = join(userRoot, VOICE_FILENAME);
         if (id === undefined) {
           await rm(path, { force: true });
           break;
         }
-        const user = await readZoneVoice(USER_ROOT, "user", new ConfigIssues());
+        const user = await readZoneVoice(userRoot, "user", new ConfigIssues());
         if (user === undefined) break;
         const providers = user.providers.filter(
           (provider) => provider.id !== id,
@@ -616,7 +654,7 @@ export class ConfigurationService {
             : {}),
         };
         await atomicWrite(
-          USER_SETTINGS_PATH,
+          settingsPath,
           `${JSON.stringify(userSettingsSchema.parse(updated), null, 2)}\n`,
         );
       }
@@ -753,8 +791,15 @@ export class ConfigurationService {
   }
 
   async refreshUserSettings(): Promise<ConfigSnapshot> {
-    this.#snapshot = await this.#loadSnapshot();
-    return this.#snapshot;
+    const operation = this.#settingsUpdate.then(async () => {
+      this.#snapshot = await this.#loadSnapshot(this.#userRoot);
+      return this.#snapshot;
+    });
+    this.#settingsUpdate = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
   }
 
   #requireSnapshot(): ConfigSnapshot {
@@ -763,7 +808,7 @@ export class ConfigurationService {
     return this.#snapshot;
   }
 
-  async #loadSnapshot(): Promise<ConfigSnapshot> {
+  async #loadSnapshot(userRoot: string | undefined): Promise<ConfigSnapshot> {
     const version = (await readBoundedText(this.#versionFile, 512)).trim();
     if (version.length === 0 || /[\r\n]/u.test(version))
       throw new Error("Publisher version file is invalid.");
@@ -772,21 +817,32 @@ export class ConfigurationService {
       MAX_CONFIG_BYTES,
     );
     const publisher = publisherConfigSchema.parse(publisherRaw);
-    const userSettings = await readUserSettings();
+    const userSettings =
+      userRoot === undefined
+        ? DEFAULT_USER_SETTINGS
+        : await readUserSettings(join(userRoot, USER_SETTINGS_FILE));
     const issues = new ConfigIssues();
     const prompts = mergeZonePrompts(
       await readZonePrompts(this.#configsRoot, "publisher", issues, true),
-      await readZonePrompts(USER_ROOT, "user", issues, false),
+      userRoot === undefined
+        ? { sources: [], files: {} }
+        : await readZonePrompts(userRoot, "user", issues, false),
       issues,
     );
     const folders: ConfigFolders = {
       mcp: {
         publisher: await readZoneMcp(this.#configsRoot, "publisher", issues),
-        user: await readZoneMcp(USER_ROOT, "user", issues),
+        user:
+          userRoot === undefined
+            ? undefined
+            : await readZoneMcp(userRoot, "user", issues),
       },
       skills: {
         publisher: await readZoneSkills(this.#configsRoot, "publisher", issues),
-        user: await readZoneSkills(USER_ROOT, "user", issues),
+        user:
+          userRoot === undefined
+            ? []
+            : await readZoneSkills(userRoot, "user", issues),
       },
       prompts: prompts.sources.map(
         ({ id, order, kind, enabled, source, overridden }) => ({
@@ -802,7 +858,9 @@ export class ConfigurationService {
     const settings = resolveEffectiveSettings(publisher, userSettings, folders);
     const voice = mergeVoiceProviders(
       await readZoneVoice(this.#configsRoot, "publisher", issues),
-      await readZoneVoice(USER_ROOT, "user", issues),
+      userRoot === undefined
+        ? undefined
+        : await readZoneVoice(userRoot, "user", issues),
     );
     const recommendedModels = resolveRecommendedModels(
       publisher,
@@ -811,11 +869,13 @@ export class ConfigurationService {
         "publisher",
         issues,
       ),
-      await this.#readModelCatalog(
-        join(USER_ROOT, MODELS_FILENAME),
-        "user",
-        issues,
-      ),
+      userRoot === undefined
+        ? undefined
+        : await this.#readModelCatalog(
+            join(userRoot, MODELS_FILENAME),
+            "user",
+            issues,
+          ),
     );
     const found = issues.list();
     if (found.length > 0)
@@ -831,42 +891,6 @@ export class ConfigurationService {
       recommendedModels,
       version,
     };
-  }
-
-  /**
-   * Moves a pre-0.4.0 layout (`configs/apps/nexa-harness` with a nested
-   * `user/`) to the split publisher and user roots. Fill-only: nothing is
-   * deleted, and an existing file in the new location always wins.
-   */
-  async #migrateLegacyLayout(): Promise<void> {
-    if (!(await exists(LEGACY_ROOT))) return;
-    try {
-      const legacyUser = join(LEGACY_ROOT, "user");
-      if (await exists(legacyUser)) {
-        await mkdir(USER_ROOT, { recursive: true });
-        await cp(legacyUser, USER_ROOT, {
-          recursive: true,
-          force: false,
-          errorOnExist: false,
-          filter: async (source) => !(await isLink(source)),
-        });
-      }
-      if (
-        !(await exists(this.#versionFile)) &&
-        (await exists(join(LEGACY_ROOT, "version.txt")))
-      ) {
-        await cp(LEGACY_ROOT, this.#configsRoot, {
-          recursive: true,
-          force: false,
-          errorOnExist: false,
-          filter: async (source) =>
-            source !== legacyUser && !(await isLink(source)),
-        });
-      }
-      this.#logger.log("info", "config.migration.legacy_layout");
-    } catch {
-      this.#logger.log("warn", "config.migration.failed");
-    }
   }
 
   // Model suggestions are optional; an invalid catalog is ignored so chat still starts.
@@ -891,7 +915,12 @@ export class ConfigurationService {
   #updateSettings(
     update: (snapshot: ConfigSnapshot) => UserSettings,
   ): Promise<ConfigSnapshot> {
+    const root = this.#userRoot;
     const operation = this.#settingsUpdate.then(async () => {
+      const currentRoot = this.requireUserRoot();
+      if (root !== currentRoot)
+        throw new Error("The project changed. Retry in the active project.");
+      const settingsPath = join(currentRoot, USER_SETTINGS_FILE);
       const snapshot = this.#requireSnapshot();
       const updated = update(snapshot);
       if (updated === snapshot.userSettings) return snapshot;
@@ -902,7 +931,7 @@ export class ConfigurationService {
         snapshot.folders,
       );
       await atomicWrite(
-        USER_SETTINGS_PATH,
+        settingsPath,
         `${JSON.stringify(userSettings, null, 2)}\n`,
       );
       this.#snapshot = { ...snapshot, userSettings, settings };
@@ -1042,10 +1071,10 @@ async function readBoundedResponseText(
   return new TextDecoder().decode(bytes);
 }
 
-async function readUserSettings(): Promise<UserSettings> {
+async function readUserSettings(path: string): Promise<UserSettings> {
   try {
     return userSettingsSchema.parse(
-      await readBoundedJson(USER_SETTINGS_PATH, MAX_CONFIG_BYTES),
+      await readBoundedJson(path, MAX_CONFIG_BYTES),
     );
   } catch (error) {
     if (isMissingFile(error)) return DEFAULT_USER_SETTINGS;

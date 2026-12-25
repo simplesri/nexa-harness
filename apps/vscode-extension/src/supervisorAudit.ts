@@ -168,12 +168,15 @@ export class Supervisor {
 /**
  * Supervisor input built from Nexa's durable run records.
  *
- * History already keeps a content-free record of every turn (model, usage,
- * duration, outcome and each tool decision); this maps it to the commons
- * `TurnAudit` shape so `AuditService` can score turns without a second
- * collector. Facts the records do not carry (argument/result hashes, shell
- * classes, cache usage, per-step model calls) are left neutral, so evals that
- * need them report `n/a` or pass rather than inventing evidence.
+ * History keeps a content-free record of every turn (model, usage, duration,
+ * outcome and each tool decision); this maps it to the commons `TurnAudit`
+ * shape so `AuditService` can score turns without a second collector. Agent
+ * runs also persist their per-turn aggregates (steps, cache and reasoning
+ * tokens, peak input) and per-tool argument/result hashes and result sizes, so
+ * evals that need them (runaway-turn, cache-regression, duplicate-discovery,
+ * context-churn) see real numbers. Facts a record still does not carry (shell
+ * classes, spill flags, per-step LLM calls) stay neutral rather than being
+ * invented.
  */
 
 export interface RunAudit {
@@ -260,6 +263,13 @@ function auditOf(records: readonly StoredEvent[]): TurnAudit | undefined {
         },
       });
     const failure = FAILURES[status];
+    const argsHash =
+      stringOf(record.metadata["argsHash"]) ??
+      // Unique per call when history predates argument hashing, so evals that
+      // need it report n/a rather than inventing a repeat.
+      callId;
+    const resultHash =
+      stringOf(record.metadata["resultHash"]) ?? callId;
     events.push({
       localId: `s${record.sequence}`,
       kind: "tool",
@@ -270,11 +280,9 @@ function auditOf(records: readonly StoredEvent[]): TurnAudit | undefined {
       facts: {
         type: "tool",
         callId,
-        // Unique per call: history keeps no argument or result hashes, and a
-        // shared placeholder would make every call look like a repeat.
-        argsHash: callId,
-        resultHash: callId,
-        resultBytes: 0,
+        argsHash,
+        resultHash,
+        resultBytes: numberOf(record.metadata["resultChars"]) ?? 0,
         spilled: false,
         ...(failure === undefined ? {} : { failure }),
       },
@@ -294,9 +302,9 @@ function auditOf(records: readonly StoredEvent[]): TurnAudit | undefined {
       usage: {
         inputTokens: numberOf(meta["inputTokens"]) ?? 0,
         outputTokens: numberOf(meta["outputTokens"]) ?? 0,
-        cacheReadTokens: 0,
+        cacheReadTokens: numberOf(meta["cachedInputTokens"]) ?? 0,
         cacheWriteTokens: 0,
-        reasoningTokens: 0,
+        reasoningTokens: numberOf(meta["reasoningTokens"]) ?? 0,
       },
       interrupted: endName === "cancelled",
       requestedTools: events.some((event) => event.kind === "tool"),
@@ -314,7 +322,7 @@ function auditOf(records: readonly StoredEvent[]): TurnAudit | undefined {
     facts: {
       type: "turn",
       reason: endName,
-      steps: 1,
+      steps: numberOf(meta["steps"]) ?? 1,
       ...(errorCode === undefined ? {} : { errorCode }),
     },
   });

@@ -1,9 +1,11 @@
 import {
   decidePermission,
   effectivePermissionPolicy,
+  fnv1a64,
   isGrantableOperation,
   MAX_TOOL_TARGET_CHARS,
   permissionPolicy,
+  stableJson,
   type AgentToolExecutor,
   type AgentToolOutcome,
   type GrantableOperation,
@@ -211,7 +213,7 @@ export class AgentToolHost implements AgentToolExecutor {
       detail?: string,
     ): AgentToolOutcome => {
       activity(status, detail === undefined ? {} : { detail });
-      this.#audit(call, auditDecision, status);
+      this.#audit(call, auditDecision, status, outcome.content);
       if (status === "succeeded") operation.complete();
       else if (status === "failed") operation.fail(`tool.${call.name}.failed`);
       else operation.cancel({ reason: status });
@@ -676,7 +678,12 @@ export class AgentToolHost implements AgentToolExecutor {
     }
   }
 
-  #audit(call: ValidatedToolCall, decision: string, status: string): void {
+  #audit(
+    call: ValidatedToolCall,
+    decision: string,
+    status: string,
+    content: string,
+  ): void {
     this.#ports.audit({
       type: "tool.decision",
       runId: this.#ports.runId,
@@ -685,6 +692,11 @@ export class AgentToolHost implements AgentToolExecutor {
       operation: call.operation,
       decision,
       status,
+      // Stable, order-insensitive hashes so the Supervisor can count repeated
+      // identical calls and their result sizes without storing any content.
+      argsHash: fnv1a64(stableJson(call.args)),
+      resultHash: fnv1a64(content),
+      resultChars: content.length,
     });
   }
 }

@@ -27,6 +27,7 @@ vi.mock("@langchain/deepseek", () => ({
             input_tokens: 12,
             output_tokens: 5,
             input_token_details: { cache_read: 8 },
+            output_token_details: { reasoning: 3 },
           },
         };
         yield {

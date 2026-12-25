@@ -38,7 +38,7 @@ function run(
   runId: string,
   end: string,
   endMetadata: Record<string, string | number>,
-  tools: readonly Record<string, string>[] = [],
+  tools: readonly Record<string, string | number>[] = [],
 ): StoredEvent[] {
   return [
     event(sessionId, runId, "run.started", {
@@ -112,6 +112,73 @@ describe("Supervisor audits from history", () => {
     expect(turnOf(failed)?.name).toBe("error");
     expect(turnOf(failed)?.facts).toMatchObject({ errorCode: "provider.http" });
     expect(turnOf(cancelled)?.name).toBe("cancelled");
+  });
+
+  it("feeds steps, cache, reasoning and per-tool hashes/sizes into the audit", () => {
+    const events = [
+      ...run(
+        "s1",
+        "r1",
+        "run.finished",
+        {
+          durationMs: 2000,
+          inputTokens: 100,
+          outputTokens: 20,
+          cachedInputTokens: 40,
+          reasoningTokens: 7,
+          peakInputTokens: 60,
+          steps: 3,
+          toolCalls: 2,
+          repeatedReads: 1,
+          elidedResults: 4,
+        },
+        [
+          {
+            callId: "c1",
+            toolName: "read_file",
+            decision: "allow",
+            status: "succeeded",
+            argsHash: "a1",
+            resultHash: "r1",
+            resultChars: 1234,
+          },
+          {
+            callId: "c2",
+            toolName: "read_file",
+            decision: "allow",
+            status: "succeeded",
+            argsHash: "a1",
+            resultHash: "r1",
+            resultChars: 1234,
+          },
+        ],
+      ),
+    ];
+    const audit = turnAuditsFromRunEvents(events)[0]!.audit;
+    expect(
+      audit.events.find((item) => item.kind === "llm")?.facts,
+    ).toMatchObject({
+      usage: {
+        inputTokens: 100,
+        outputTokens: 20,
+        cacheReadTokens: 40,
+        reasoningTokens: 7,
+      },
+    });
+    expect(
+      audit.events.find((item) => item.kind === "turn")?.facts,
+    ).toMatchObject({ steps: 3 });
+    const tools = audit.events.filter((item) => item.kind === "tool");
+    expect(tools[0]?.facts).toMatchObject({
+      argsHash: "a1",
+      resultHash: "r1",
+      resultBytes: 1234,
+    });
+    // Two identical reads share args/result hashes, so duplicate detection works.
+    expect(tools[1]?.facts).toMatchObject({
+      argsHash: "a1",
+      resultHash: "r1",
+    });
   });
 
   it("keeps the database beside history only for a trusted project", () => {

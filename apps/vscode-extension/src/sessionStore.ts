@@ -36,6 +36,13 @@ export type StoredRunEvent =
       readonly durationMs?: number;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      readonly cachedInputTokens?: number;
+      readonly reasoningTokens?: number;
+      readonly peakInputTokens?: number;
+      readonly steps?: number;
+      readonly toolCalls?: number;
+      readonly repeatedReads?: number;
+      readonly elidedResults?: number;
     }
   | {
       readonly type: "run.failed";
@@ -44,6 +51,13 @@ export type StoredRunEvent =
       readonly durationMs?: number;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      readonly cachedInputTokens?: number;
+      readonly reasoningTokens?: number;
+      readonly peakInputTokens?: number;
+      readonly steps?: number;
+      readonly toolCalls?: number;
+      readonly repeatedReads?: number;
+      readonly elidedResults?: number;
     }
   | {
       readonly type: "run.cancelled";
@@ -51,6 +65,13 @@ export type StoredRunEvent =
       readonly durationMs?: number;
       readonly inputTokens?: number;
       readonly outputTokens?: number;
+      readonly cachedInputTokens?: number;
+      readonly reasoningTokens?: number;
+      readonly peakInputTokens?: number;
+      readonly steps?: number;
+      readonly toolCalls?: number;
+      readonly repeatedReads?: number;
+      readonly elidedResults?: number;
     }
   | {
       /** Usage of a compaction request; counted in totals, not as a turn. */
@@ -68,6 +89,12 @@ export type StoredRunEvent =
       readonly operation: string;
       readonly decision: string;
       readonly status: string;
+      /** Stable hash of the call arguments; identical calls share it. */
+      readonly argsHash?: string;
+      /** Stable hash of the result content; identical results share it. */
+      readonly resultHash?: string;
+      /** Characters of the result content returned to the model. */
+      readonly resultChars?: number;
     };
 
 export interface StoredEvent {
@@ -822,6 +849,9 @@ export function openSessionStore(databasePath: string): {
 function tokenMetadata(event: {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly reasoningTokens?: number;
+  readonly peakInputTokens?: number;
 }): Readonly<Record<string, number>> {
   return {
     ...(event.inputTokens === undefined
@@ -830,6 +860,33 @@ function tokenMetadata(event: {
     ...(event.outputTokens === undefined
       ? {}
       : { outputTokens: event.outputTokens }),
+    ...(event.cachedInputTokens === undefined
+      ? {}
+      : { cachedInputTokens: event.cachedInputTokens }),
+    ...(event.reasoningTokens === undefined
+      ? {}
+      : { reasoningTokens: event.reasoningTokens }),
+    ...(event.peakInputTokens === undefined
+      ? {}
+      : { peakInputTokens: event.peakInputTokens }),
+  };
+}
+
+function runExtras(event: {
+  readonly steps?: number;
+  readonly toolCalls?: number;
+  readonly repeatedReads?: number;
+  readonly elidedResults?: number;
+}): Readonly<Record<string, number>> {
+  return {
+    ...(event.steps === undefined ? {} : { steps: event.steps }),
+    ...(event.toolCalls === undefined ? {} : { toolCalls: event.toolCalls }),
+    ...(event.repeatedReads === undefined
+      ? {}
+      : { repeatedReads: event.repeatedReads }),
+    ...(event.elidedResults === undefined
+      ? {}
+      : { elidedResults: event.elidedResults }),
   };
 }
 
@@ -851,6 +908,13 @@ function eventMetadata(
         operation: event.operation,
         decision: event.decision,
         status: event.status,
+        ...(event.argsHash === undefined ? {} : { argsHash: event.argsHash }),
+        ...(event.resultHash === undefined
+          ? {}
+          : { resultHash: event.resultHash }),
+        ...(event.resultChars === undefined
+          ? {}
+          : { resultChars: event.resultChars }),
       };
     case "run.started":
       return {
@@ -860,7 +924,11 @@ function eventMetadata(
       };
     case "run.finished":
     case "run.cancelled":
-      return { ...duration, ...tokenMetadata(event) };
+      return {
+        ...duration,
+        ...tokenMetadata(event),
+        ...runExtras(event),
+      };
     case "context.compacted":
       return tokenMetadata(event);
     case "run.failed":
@@ -868,6 +936,7 @@ function eventMetadata(
         errorCode: event.errorCode,
         ...duration,
         ...tokenMetadata(event),
+        ...runExtras(event),
       };
   }
 }

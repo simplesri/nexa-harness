@@ -1994,6 +1994,15 @@ export class ChatHost implements WebviewViewProvider {
   ): Promise<void> {
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
+    let cachedInputTokens: number | undefined;
+    let reasoningTokens: number | undefined;
+    // Agent-loop aggregates, persisted for the Supervisor and reported on the
+    // run record; undefined outside agent mode or when no provider usage arrived.
+    let agentSteps: number | undefined;
+    let agentToolCalls: number | undefined;
+    let agentPeakInputTokens: number | undefined;
+    let agentRepeatedReads: number | undefined;
+    let agentElidedResults: number | undefined;
     let chunkCount = 0;
     let lastFlushAt = Date.now();
     let pendingText = "";
@@ -2003,6 +2012,24 @@ export class ChatHost implements WebviewViewProvider {
       chunkCount,
       ...(inputTokens === undefined ? {} : { inputTokens }),
       ...(outputTokens === undefined ? {} : { outputTokens }),
+    });
+    /** Supervisor/metrics extras persisted on the run record. */
+    const runMetrics = () => ({
+      ...(cachedInputTokens === undefined
+        ? {}
+        : { cachedInputTokens }),
+      ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+      ...(agentPeakInputTokens === undefined
+        ? {}
+        : { peakInputTokens: agentPeakInputTokens }),
+      ...(agentSteps === undefined ? {} : { steps: agentSteps }),
+      ...(agentToolCalls === undefined ? {} : { toolCalls: agentToolCalls }),
+      ...(agentRepeatedReads === undefined
+        ? {}
+        : { repeatedReads: agentRepeatedReads }),
+      ...(agentElidedResults === undefined
+        ? {}
+        : { elidedResults: agentElidedResults }),
     });
     this.#instrumentation.emit(
       "model.selected",
@@ -2092,6 +2119,12 @@ export class ChatHost implements WebviewViewProvider {
           outputTokens = sumUsage
             ? addTokens(outputTokens, chunk.usage.outputTokens)
             : (chunk.usage.outputTokens ?? outputTokens);
+          cachedInputTokens = sumUsage
+            ? addTokens(cachedInputTokens, chunk.usage.cachedInputTokens)
+            : (chunk.usage.cachedInputTokens ?? cachedInputTokens);
+          reasoningTokens = sumUsage
+            ? addTokens(reasoningTokens, chunk.usage.reasoningTokens)
+            : (chunk.usage.reasoningTokens ?? reasoningTokens);
           const usageEvent: RuntimeEvent = {
             type: "chat.usage",
             sessionId: this.#sessionId,
@@ -2303,6 +2336,16 @@ export class ChatHost implements WebviewViewProvider {
           elidedCount: result.usage.elidedResults,
           repeatedReads: result.usage.repeatedReads,
         });
+        // Persist the loop's aggregates so the Supervisor scores the turn with
+        // real numbers rather than neutral placeholders.
+        agentSteps = result.steps;
+        agentToolCalls = result.toolCalls;
+        agentPeakInputTokens = result.usage.peakStepInputTokens;
+        agentRepeatedReads = result.usage.repeatedReads;
+        agentElidedResults = result.usage.elidedResults;
+        // The stream summed these; the loop's totals are the same figure, so
+        // reconcile on whichever the provider reported.
+        cachedInputTokens ??= result.usage.cachedInputTokens || undefined;
         if (result.stopReason === "max-steps") {
           const note =
             "\n\n_Stopped at the agent step limit. Change **Agent steps per turn** in Config > Budgets, or send another message to continue._";
@@ -2334,6 +2377,7 @@ export class ChatHost implements WebviewViewProvider {
           durationMs: Date.now() - activeTurn.startedAt,
           ...(inputTokens === undefined ? {} : { inputTokens }),
           ...(outputTokens === undefined ? {} : { outputTokens }),
+          ...runMetrics(),
         });
         await this.#broadcast({
           type: "chat.cancelled",
@@ -2387,6 +2431,7 @@ export class ChatHost implements WebviewViewProvider {
           durationMs,
           ...(inputTokens === undefined ? {} : { inputTokens }),
           ...(outputTokens === undefined ? {} : { outputTokens }),
+          ...runMetrics(),
         },
       );
       this.#logTurnOutcome("finished", activeTurn);
@@ -2408,6 +2453,7 @@ export class ChatHost implements WebviewViewProvider {
           durationMs: Date.now() - activeTurn.startedAt,
           ...(inputTokens === undefined ? {} : { inputTokens }),
           ...(outputTokens === undefined ? {} : { outputTokens }),
+          ...runMetrics(),
         });
         await this.#broadcast({
           type: "chat.cancelled",
@@ -2431,6 +2477,7 @@ export class ChatHost implements WebviewViewProvider {
           durationMs: Date.now() - activeTurn.startedAt,
           ...(inputTokens === undefined ? {} : { inputTokens }),
           ...(outputTokens === undefined ? {} : { outputTokens }),
+          ...runMetrics(),
         });
         await this.#broadcast({
           type: "chat.failed",

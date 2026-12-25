@@ -27,6 +27,8 @@ export interface ModelUsage {
   readonly outputTokens?: number;
   /** Portion of inputTokens the provider served from its prompt cache. */
   readonly cachedInputTokens?: number;
+  /** Output tokens the provider reports as reasoning, when separately reported. */
+  readonly reasoningTokens?: number;
 }
 
 export interface ModelChunk {

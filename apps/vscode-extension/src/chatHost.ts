@@ -2255,6 +2255,11 @@ export class ChatHost implements WebviewViewProvider {
           signal,
           maxSteps: settings.budget.maxAgentSteps,
           governor,
+          resultLimit: {
+            headChars: settings.context.toolResultHeadChars,
+            tailChars: settings.context.toolResultTailChars,
+          },
+          repeatReadLimit: settings.context.repeatReadLimit,
           onChunk: (chunk) => consume(chunk, true),
           onStep: (record) =>
             this.#llmLogger.log("trace", "agent.step.finished", {
@@ -2290,6 +2295,7 @@ export class ChatHost implements WebviewViewProvider {
           cachedInputTokens: result.usage.cachedInputTokens,
           peakInputTokens: result.usage.peakStepInputTokens,
           elidedCount: result.usage.elidedResults,
+          repeatedReads: result.usage.repeatedReads,
         });
         if (result.stopReason === "max-steps") {
           const note =

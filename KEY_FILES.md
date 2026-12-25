@@ -29,8 +29,8 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [protocol.ts](packages/runtime/src/protocol.ts) — validated, versioned host/webview event schemas.
 - [profiles.ts](packages/runtime/src/profiles.ts) — Ask/Plan/Agent prompt-profile instructions pinned per turn.
 - [profiles.test.ts](packages/runtime/src/profiles.test.ts) — Ask/Plan profile safety and output-shape tests.
-- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap, per-turn usage totals).
-- [contextEditing.ts](packages/runtime/src/contextEditing.ts) — Batch elision of stale tool results within an agent turn (controls quadratic input-token growth); re-exports `@nexa-commons/sdk/context`.
+- [agent.ts](packages/runtime/src/agent.ts) — Agent tool schemas and the bounded `runAgentLoop` (validation, executor seam, cancellation, step cap, per-turn usage totals, head+tail tool-result bounding and repeated-read short-circuit).
+- [contextEditing.ts](packages/runtime/src/contextEditing.ts) — Batch elision of stale tool results, head+tail `boundContent` and `RepeatCallTracker` repeat detection within an agent turn (controls quadratic input-token growth); re-exports `@nexa-commons/sdk/context`.
 - [permissions.ts](packages/runtime/src/permissions.ts) — the six offered Agent presets over the unified `@nexa-commons/sdk/permissions` vocabulary: harness capability floor, descriptions, grantable operations, `decidePermission`, cell-wise `effectivePermissionPolicy` and legacy-id migration.
 - [agent.test.ts](packages/runtime/src/agent.test.ts) — agent loop, invalid calls, cancellation and permission policy tests.
 - [localScripts.ts](packages/runtime/src/localScripts.ts) — toolbox catalog validation, deterministic discovery and script argument validation (`parseLocalScriptArguments`).

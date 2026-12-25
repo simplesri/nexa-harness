@@ -45,6 +45,9 @@ export const HARNESS_PREFERENCE_KEYS = [
   "context.autoCompact",
   "context.compactThresholdPercent",
   "context.keepRecentMessages",
+  "context.toolResultHeadChars",
+  "context.toolResultTailChars",
+  "context.repeatReadLimit",
   "budget.maxTurnSeconds",
   "budget.maxAgentSteps",
   "budget.maxToolCalls",
@@ -118,6 +121,33 @@ export const HARNESS_PREFERENCE_DESCRIPTORS: readonly HarnessPreferenceDescripto
       label: "Recent messages kept verbatim",
       description: "Messages that are never summarized by compaction.",
       spec: num(2, 40, 6),
+    },
+    {
+      key: "context.toolResultHeadChars",
+      section: "context",
+      field: "toolResultHeadChars",
+      label: "Tool result head (chars)",
+      description:
+        "Characters kept from the start of one tool result before its middle is elided.",
+      spec: num(500, 50_000, 16_000),
+    },
+    {
+      key: "context.toolResultTailChars",
+      section: "context",
+      field: "toolResultTailChars",
+      label: "Tool result tail (chars)",
+      description:
+        "Characters kept from the end of one tool result. Keeping the tail preserves build and test summaries that head-only truncation would drop.",
+      spec: num(0, 50_000, 4_000),
+    },
+    {
+      key: "context.repeatReadLimit",
+      section: "context",
+      field: "repeatReadLimit",
+      label: "Repeated reads before skip",
+      description:
+        "An identical read/search repeated beyond this many times in one turn is replaced by an 'unchanged' note instead of re-sending the result. 0 keeps every read.",
+      spec: num(0, 10, 1),
     },
     {
       key: "budget.maxTurnSeconds",
@@ -436,6 +466,9 @@ export interface EffectiveHarnessSettings {
     readonly autoCompact: boolean;
     readonly compactThresholdPercent: number;
     readonly keepRecentMessages: number;
+    readonly toolResultHeadChars: number;
+    readonly toolResultTailChars: number;
+    readonly repeatReadLimit: number;
   };
   readonly budget: {
     readonly maxTurnSeconds: number;
@@ -508,6 +541,9 @@ export function resolveHarnessSettings(
       autoCompact: b("context.autoCompact"),
       compactThresholdPercent: n("context.compactThresholdPercent"),
       keepRecentMessages: n("context.keepRecentMessages"),
+      toolResultHeadChars: n("context.toolResultHeadChars"),
+      toolResultTailChars: n("context.toolResultTailChars"),
+      repeatReadLimit: n("context.repeatReadLimit"),
     },
     budget: {
       maxTurnSeconds: n("budget.maxTurnSeconds"),

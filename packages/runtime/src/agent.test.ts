@@ -131,6 +131,7 @@ describe("runAgentLoop", () => {
         cachedInputTokens: 0,
         peakStepInputTokens: 0,
         elidedResults: 0,
+        repeatedReads: 0,
       },
     });
     expect(tools.calls[0]).toMatchObject({
@@ -227,6 +228,79 @@ describe("runAgentLoop", () => {
     await expect(promise).rejects.toThrow();
     expect(tools.calls).toHaveLength(0);
   });
+
+  it("bounds a tool result to head+tail, preserving the tail", async () => {
+    const conversation = scripted([
+      {
+        chunks: [],
+        calls: [{ id: "c1", name: "read_file", args: { path: "a.ts" } }],
+      },
+      { chunks: [{ text: "ok" }], calls: [] },
+    ]);
+    const content = `${"H".repeat(100)}${"M".repeat(1000)}${"T".repeat(100)}`;
+    await runAgentLoop(conversation, {
+      executor: executor(() => ({ status: "succeeded", content })),
+      signal: new AbortController().signal,
+      resultLimit: { headChars: 10, tailChars: 10 },
+    });
+    const sent = conversation.results[0]?.[0]?.content ?? "";
+    expect(sent.length).toBeLessThan(content.length);
+    expect(sent.startsWith("HHHHHHHHHH")).toBe(true);
+    expect(sent.endsWith("TTTTTTTTTT")).toBe(true);
+    expect(sent).toContain("omitted from the middle");
+    expect(sent).not.toContain("M");
+  });
+
+  it("short-circuits a repeated identical read but not a changed result", async () => {
+    const conversation = scripted([
+      {
+        chunks: [],
+        calls: [
+          { id: "c1", name: "read_file", args: { path: "a.ts" } },
+          { id: "c2", name: "read_file", args: { path: "a.ts" } },
+          { id: "c3", name: "read_file", args: { path: "a.ts" } },
+        ],
+      },
+      { chunks: [{ text: "ok" }], calls: [] },
+    ]);
+    let call = 0;
+    const result = await runAgentLoop(conversation, {
+      executor: executor(() => ({
+        status: "succeeded",
+        content: call++ === 2 ? "CHANGED" : "same-content",
+      })),
+      signal: new AbortController().signal,
+    });
+    const sent = conversation.results[0] ?? [];
+    // First read sends the full result.
+    expect(sent[0]?.content).toBe("same-content");
+    // Second identical read is collapsed to a note (repeatReadLimit defaults to 1).
+    expect(sent[1]?.content).toContain("same result as an earlier identical call");
+    expect(sent[1]?.content).not.toBe("same-content");
+    // Third read returns different content, so it is sent in full again.
+    expect(sent[2]?.content).toBe("CHANGED");
+    expect(result.usage.repeatedReads).toBe(1);
+  });
+
+  it("disables the repeat short-circuit when repeatReadLimit is 0", async () => {
+    const conversation = scripted([
+      {
+        chunks: [],
+        calls: [
+          { id: "c1", name: "read_file", args: { path: "a.ts" } },
+          { id: "c2", name: "read_file", args: { path: "a.ts" } },
+        ],
+      },
+      { chunks: [{ text: "ok" }], calls: [] },
+    ]);
+    const result = await runAgentLoop(conversation, {
+      executor: executor(() => ({ status: "succeeded", content: "same" })),
+      signal: new AbortController().signal,
+      repeatReadLimit: 0,
+    });
+    expect(conversation.results[0]?.[1]?.content).toBe("same");
+    expect(result.usage.repeatedReads).toBe(0);
+  });
 });
 
 describe("runAgentLoop budgets", () => {
@@ -262,6 +336,7 @@ describe("runAgentLoop budgets", () => {
       cachedInputTokens: 900,
       peakStepInputTokens: 4_000,
       elidedResults: 2,
+      repeatedReads: 0,
     });
   });
 

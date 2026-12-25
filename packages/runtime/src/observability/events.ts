@@ -214,6 +214,7 @@ export const LOG_FIELD_KEYS = [
   "cachedInputTokens",
   "peakInputTokens",
   "elidedCount",
+  "repeatedReads",
   "errorCode",
   "reason",
   "messageType",
@@ -261,6 +262,7 @@ const LOG_COUNT_FIELDS = new Set<string>([
   "cachedInputTokens",
   "peakInputTokens",
   "elidedCount",
+  "repeatedReads",
   "plannedTopics",
   "completedTopics",
   "examinedFiles",
@@ -290,6 +292,7 @@ export type LogFields = Partial<
       | "cachedInputTokens"
       | "peakInputTokens"
       | "elidedCount"
+      | "repeatedReads"
       | "plannedTopics"
       | "completedTopics"
       | "examinedFiles"

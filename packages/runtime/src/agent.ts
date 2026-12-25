@@ -6,12 +6,28 @@ import type {
   ToolSpec,
 } from "./chat.js";
 import type { BudgetResource, ResourceGovernor } from "./budget.js";
+import { boundContent, RepeatCallTracker } from "./contextEditing.js";
 import { DEFAULT_AGENT_STEPS } from "./harnessSettings.js";
 import type { ToolOperation } from "./permissions.js";
 
 /** @deprecated This is the fallback, not the configured step limit. */
 export const MAX_AGENT_STEPS = DEFAULT_AGENT_STEPS;
-export const MAX_TOOL_RESULT_CHARS = 20_000;
+
+/** Characters of one tool result kept from its start before the middle is elided. */
+export const DEFAULT_TOOL_RESULT_HEAD_CHARS = 16_000;
+/** Characters of one tool result kept from its end before the middle is elided. */
+export const DEFAULT_TOOL_RESULT_TAIL_CHARS = 4_000;
+/** @deprecated Total of the default head+tail; kept for the size it described. */
+export const MAX_TOOL_RESULT_CHARS =
+  DEFAULT_TOOL_RESULT_HEAD_CHARS + DEFAULT_TOOL_RESULT_TAIL_CHARS;
+
+/** Read tools whose identical repeated result is safe to short-circuit. */
+const READ_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
+  "read_file",
+  "search_text",
+  "list_directory",
+  "get_diagnostics",
+]);
 
 const confirm = z
   .boolean()
@@ -398,6 +414,17 @@ export interface AgentLoopOptions {
   readonly onInvalidCall?: (call: ToolCall, reason: string) => void;
   /** Called once per model request with sizes and usage only, never content. */
   readonly onStep?: (record: AgentStepRecord) => void;
+  /**
+   * Head+tail characters kept from one tool result; the middle is elided.
+   * Defaults to {@link DEFAULT_TOOL_RESULT_HEAD_CHARS} / {@link DEFAULT_TOOL_RESULT_TAIL_CHARS}.
+   */
+  readonly resultLimit?: { readonly headChars: number; readonly tailChars: number };
+  /**
+   * Identical repeated reads beyond this count are replaced by a short
+   * "unchanged" note instead of re-sending the full result. `0` disables the
+   * short-circuit. Defaults to `1` (the second identical read is collapsed).
+   */
+  readonly repeatReadLimit?: number;
 }
 
 export interface AgentStepRecord {
@@ -420,6 +447,8 @@ export interface AgentLoopUsage {
   /** Largest provider-reported input of a single model step. */
   readonly peakStepInputTokens: number;
   readonly elidedResults: number;
+  /** Repeated identical reads collapsed to an "unchanged" note this turn. */
+  readonly repeatedReads: number;
 }
 
 export interface AgentLoopResult {
@@ -439,10 +468,20 @@ function abortIfNeeded(signal: AbortSignal): void {
   }
 }
 
-function bounded(content: string): string {
-  return content.length <= MAX_TOOL_RESULT_CHARS
-    ? content
-    : `${content.slice(0, MAX_TOOL_RESULT_CHARS)}\n[truncated ${content.length - MAX_TOOL_RESULT_CHARS} characters; request a line range or a narrower query]`;
+function bounded(
+  content: string,
+  limit: { readonly headChars: number; readonly tailChars: number },
+): string {
+  return boundContent(content, limit).text;
+}
+
+/** A short, honest note replacing a repeated identical read result. */
+function repeatedReadNote(name: string, args: unknown): string {
+  const record = (args ?? {}) as Record<string, unknown>;
+  const target = record["path"] ?? record["query"] ?? record["pattern"];
+  return typeof target === "string"
+    ? `${name} returned the same result as an earlier identical call this turn on "${String(target).slice(0, 200)}"; that result is still in context.`
+    : `${name} returned the same result as an earlier identical call this turn; that result is still in context.`;
 }
 
 /** Runs model steps and sequential tool calls until the model answers without tools. */
@@ -451,8 +490,15 @@ export async function runAgentLoop(
   options: AgentLoopOptions,
 ): Promise<AgentLoopResult> {
   const maxSteps = options.maxSteps ?? DEFAULT_AGENT_STEPS;
+  const resultLimit = options.resultLimit ?? {
+    headChars: DEFAULT_TOOL_RESULT_HEAD_CHARS,
+    tailChars: DEFAULT_TOOL_RESULT_TAIL_CHARS,
+  };
+  const repeatReadLimit = options.repeatReadLimit ?? 1;
+  const reads = new RepeatCallTracker();
   const parts: string[] = [];
   let toolCalls = 0;
+  let repeatedReads = 0;
   const governor = options.governor;
   const totals = {
     inputTokens: 0,
@@ -463,6 +509,7 @@ export async function runAgentLoop(
   const usage = (): AgentLoopUsage => ({
     ...totals,
     elidedResults: conversation.elidedResults?.() ?? 0,
+    repeatedReads,
   });
   const stopForBudget = (
     step: number,
@@ -560,7 +607,21 @@ export async function runAgentLoop(
       toolCalls += 1;
       stepCalls += 1;
       try {
-        const content = bounded(await executeCall(call, options));
+        const raw = await executeCall(call, options);
+        let content = raw;
+        if (
+          repeatReadLimit > 0 &&
+          isAgentToolName(call.name) &&
+          READ_TOOL_NAMES.has(call.name) &&
+          reads.note(call.name, call.args, raw).count > repeatReadLimit
+        ) {
+          // A repeated identical read: keep the earlier result in context and
+          // send a short note instead of re-sending the (unchanged) content.
+          content = repeatedReadNote(call.name, call.args);
+          repeatedReads += 1;
+        } else {
+          content = bounded(raw, resultLimit);
+        }
         resultChars += content.length;
         results.push({ callId: call.id, content });
       } finally {

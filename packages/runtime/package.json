@@ -25,7 +25,7 @@
     "@langchain/core": "1.5.6",
     "@langchain/deepseek": "1.1.31",
     "@langchain/openai": "1.9.0",
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#c0906da0af2ec9e68bd1cad2d5e40c41cccca33c",
     "zod": "4.1.13"
   },
   "devDependencies": {

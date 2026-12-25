@@ -52,10 +52,8 @@ export function composeSystemPrompt(
   const variables: Record<PromptVariableName, string> = {
     workspaceRoot: context.workspaceRoot ?? "",
     platform: context.platform,
-    shellName: windows ? "cmd.exe" : "/bin/sh",
-    shellNote: windows
-      ? ' For PowerShell syntax, run `powershell -NoProfile -Command "..."`.'
-      : "",
+    shellName: windows ? "PowerShell" : "/bin/sh",
+    shellNote: "",
     date: (context.date ?? new Date()).toISOString().slice(0, 10),
     windows: windows ? "true" : "",
     agent: agent ? "true" : "",

@@ -45,7 +45,7 @@ describe("composeSystemPrompt", () => {
       browserTools: true,
     });
     expect(ask).toContain("You are Nexa in C:\\repo.");
-    expect(ask).toContain("Shell: cmd.exe. For PowerShell syntax");
+    expect(ask).toContain("Shell: PowerShell.");
     expect(ask).not.toContain("Agent policy.");
     expect(ask).not.toContain("Use the browser.");
 

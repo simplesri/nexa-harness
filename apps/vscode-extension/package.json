@@ -444,7 +444,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#c0906da0af2ec9e68bd1cad2d5e40c41cccca33c",
+    "@nexa-commons/sdk": "git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088",
     "@nexa-harness/runtime": "workspace:*",
     "pino": "10.4.0"
   },

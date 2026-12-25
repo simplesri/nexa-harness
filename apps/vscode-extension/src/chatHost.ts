@@ -2202,7 +2202,13 @@ export class ChatHost implements WebviewViewProvider {
           diagnostics: (path) => Promise.resolve(this.#formatDiagnostics(path)),
           runCommand: (command, commandSignal) =>
             this.#commandReview.observe(() =>
-              runShellCommand(command, { cwd: root, signal: commandSignal }),
+              runShellCommand(command, {
+                cwd: root,
+                signal: commandSignal,
+                headChars: settings.context.commandHeadChars,
+                tailChars: settings.context.commandTailChars,
+                timeoutMs: settings.context.commandTimeoutSeconds * 1_000,
+              }),
             ),
           ...(scripts === undefined ? {} : { scripts }),
           ...(mcp === undefined ? {} : { mcp }),

@@ -45,7 +45,7 @@ describe("runShellCommand", () => {
     try {
       const echo =
         process.platform === "win32"
-          ? "echo %NEXA_CANARY_SECRET%"
+          ? "echo $env:NEXA_CANARY_SECRET"
           : "echo $NEXA_CANARY_SECRET";
       const result = await runShellCommand(echo, {
         cwd: tmpdir(),

@@ -48,6 +48,9 @@ export const HARNESS_PREFERENCE_KEYS = [
   "context.toolResultHeadChars",
   "context.toolResultTailChars",
   "context.repeatReadLimit",
+  "context.commandHeadChars",
+  "context.commandTailChars",
+  "context.commandTimeoutSeconds",
   "budget.maxTurnSeconds",
   "budget.maxAgentSteps",
   "budget.maxToolCalls",
@@ -469,6 +472,9 @@ export interface EffectiveHarnessSettings {
     readonly toolResultHeadChars: number;
     readonly toolResultTailChars: number;
     readonly repeatReadLimit: number;
+    readonly commandHeadChars: number;
+    readonly commandTailChars: number;
+    readonly commandTimeoutSeconds: number;
   };
   readonly budget: {
     readonly maxTurnSeconds: number;
@@ -544,6 +550,9 @@ export function resolveHarnessSettings(
       toolResultHeadChars: n("context.toolResultHeadChars"),
       toolResultTailChars: n("context.toolResultTailChars"),
       repeatReadLimit: n("context.repeatReadLimit"),
+      commandHeadChars: n("context.commandHeadChars"),
+      commandTailChars: n("context.commandTailChars"),
+      commandTimeoutSeconds: n("context.commandTimeoutSeconds"),
     },
     budget: {
       maxTurnSeconds: n("budget.maxTurnSeconds"),

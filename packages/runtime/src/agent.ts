@@ -29,6 +29,18 @@ const READ_TOOL_NAMES: ReadonlySet<AgentToolName> = new Set([
   "get_diagnostics",
 ]);
 
+/** Operations that change the project; a successful one is forward progress. */
+const EDIT_OPERATIONS: ReadonlySet<ToolOperation> = new Set([
+  "create",
+  "modify",
+  "delete",
+]);
+
+/** A note injected when a turn has run many steps without changing a file. */
+function noEditNudge(steps: number): string {
+  return `[Harness note] ${steps} steps into this turn and no file has been changed. Stop gathering context: if you know the change, make it now with edit_file (or create_file for a new file). If something genuinely blocks you, reply to the user with what you found and the one question you need answered.`;
+}
+
 const confirm = z
   .boolean()
   .optional()
@@ -425,6 +437,21 @@ export interface AgentLoopOptions {
    * short-circuit. Defaults to `1` (the second identical read is collapsed).
    */
   readonly repeatReadLimit?: number;
+  /**
+   * Steps without a successful file change before a `[Harness note]` nudges the
+   * model to commit or report. `0` disables the nudge. Defaults to `8`.
+   */
+  readonly nudgeAfterSteps?: number;
+  /**
+   * Steps between repeated nudges while there is still no file change. Defaults to `6`.
+   */
+  readonly renudgeEvery?: number;
+  /**
+   * Consecutive steps with no forward progress (no successful non-repeat call)
+   * before the loop stops early with its partial findings. `0` disables the
+   * stop. Defaults to `3`, so a stuck read loop stops within four model requests.
+   */
+  readonly maxNoProgressSteps?: number;
 }
 
 export interface AgentStepRecord {
@@ -456,7 +483,7 @@ export interface AgentLoopResult {
   readonly text: string;
   readonly steps: number;
   readonly toolCalls: number;
-  readonly stopReason: "completed" | "max-steps" | "budget";
+  readonly stopReason: "completed" | "max-steps" | "budget" | "no-progress";
   readonly budgetResource?: BudgetResource;
   readonly usage: AgentLoopUsage;
 }
@@ -496,10 +523,16 @@ export async function runAgentLoop(
     tailChars: DEFAULT_TOOL_RESULT_TAIL_CHARS,
   };
   const repeatReadLimit = options.repeatReadLimit ?? 1;
+  const nudgeAfterSteps = options.nudgeAfterSteps ?? 8;
+  const renudgeEvery = options.renudgeEvery ?? 6;
+  const maxNoProgressSteps = options.maxNoProgressSteps ?? 3;
   const reads = new RepeatCallTracker();
   const parts: string[] = [];
   let toolCalls = 0;
   let repeatedReads = 0;
+  let edits = 0;
+  let lastNudgeStep = 0;
+  let noProgressSteps = 0;
   const governor = options.governor;
   const totals = {
     inputTokens: 0,
@@ -527,6 +560,18 @@ export async function runAgentLoop(
     abortIfNeeded(options.signal);
     const exhausted = governor?.exhausted();
     if (exhausted !== undefined) return stopForBudget(step - 1, exhausted);
+    // No-edit nudge: inject a note before the next model request once the turn
+    // has run long enough without changing a file.
+    if (
+      edits === 0 &&
+      step > 1 &&
+      nudgeAfterSteps > 0 &&
+      step >= nudgeAfterSteps &&
+      (lastNudgeStep === 0 || step - lastNudgeStep >= renudgeEvery)
+    ) {
+      lastNudgeStep = step;
+      conversation.addUserMessage?.(noEditNudge(step - 1));
+    }
     let stepText = "";
     let reportedUsage = false;
     const stepStartedAt = Date.now();
@@ -599,6 +644,7 @@ export async function runAgentLoop(
       };
     }
     const results = [];
+    let stepProgress = 0;
     for (const call of calls) {
       abortIfNeeded(options.signal);
       const reservation = governor?.reserveToolCall();
@@ -609,20 +655,30 @@ export async function runAgentLoop(
       toolCalls += 1;
       stepCalls += 1;
       try {
-        const raw = await executeCall(call, options);
+        const { content: raw, status } = await executeCall(call, options);
+        const operation = isAgentToolName(call.name)
+          ? DESCRIPTIONS[call.name].operation
+          : undefined;
         let content = raw;
-        if (
+        const isRepeat =
           repeatReadLimit > 0 &&
           isAgentToolName(call.name) &&
           READ_TOOL_NAMES.has(call.name) &&
-          reads.note(call.name, call.args, raw).count > repeatReadLimit
-        ) {
+          reads.note(call.name, call.args, raw).count > repeatReadLimit;
+        if (isRepeat) {
           // A repeated identical read: keep the earlier result in context and
           // send a short note instead of re-sending the (unchanged) content.
           content = repeatedReadNote(call.name, call.args);
           repeatedReads += 1;
         } else {
           content = bounded(raw, resultLimit);
+          if (status === "succeeded") {
+            // A successful, non-repeat call is forward progress: a new read, a
+            // successful command, or an edit.
+            stepProgress += 1;
+            if (operation !== undefined && EDIT_OPERATIONS.has(operation))
+              edits += 1;
+          }
         }
         resultChars += content.length;
         results.push({ callId: call.id, content });
@@ -632,6 +688,19 @@ export async function runAgentLoop(
     }
     conversation.addToolResults(results);
     reportStep();
+    // No-progress stop: when a turn makes no forward progress for several steps
+    // in a row (a stuck read loop), stop early with partial findings instead of
+    // running to the step cap.
+    noProgressSteps = stepProgress > 0 ? 0 : noProgressSteps + 1;
+    if (maxNoProgressSteps > 0 && noProgressSteps >= maxNoProgressSteps) {
+      return {
+        text: parts.join("\n\n"),
+        steps: step,
+        toolCalls,
+        stopReason: "no-progress",
+        usage: usage(),
+      };
+    }
   }
   return {
     text: parts.join("\n\n"),
@@ -645,18 +714,24 @@ export async function runAgentLoop(
 async function executeCall(
   call: ToolCall,
   options: AgentLoopOptions,
-): Promise<string> {
+): Promise<{ readonly content: string; readonly status: AgentToolStatus }> {
   if (!isAgentToolName(call.name)) {
     options.onInvalidCall?.(call, "unknown-tool");
-    return `Error: unknown tool "${call.name.slice(0, 64)}".`;
+    return {
+      content: `Error: unknown tool "${call.name.slice(0, 64)}".`,
+      status: "failed",
+    };
   }
   const parsed = AGENT_TOOL_SCHEMAS[call.name].safeParse(call.args);
   if (!parsed.success) {
     options.onInvalidCall?.(call, "invalid-arguments");
-    return `Error: invalid arguments for ${call.name}: ${parsed.error.issues
-      .slice(0, 3)
-      .map((issue) => `${issue.path.join(".") || "input"} ${issue.message}`)
-      .join("; ")}`;
+    return {
+      content: `Error: invalid arguments for ${call.name}: ${parsed.error.issues
+        .slice(0, 3)
+        .map((issue) => `${issue.path.join(".") || "input"} ${issue.message}`)
+        .join("; ")}`,
+      status: "failed",
+    };
   }
   const outcome = await options.executor.execute(
     {
@@ -669,12 +744,18 @@ async function executeCall(
   );
   switch (outcome.status) {
     case "succeeded":
-      return outcome.content;
+      return { content: outcome.content, status: "succeeded" };
     case "rejected":
-      return `The user rejected this ${call.name} call. ${outcome.content}`.trim();
+      return {
+        content: `The user rejected this ${call.name} call. ${outcome.content}`.trim(),
+        status: "rejected",
+      };
     case "denied":
-      return `Permission denied for ${call.name}. ${outcome.content}`.trim();
+      return {
+        content: `Permission denied for ${call.name}. ${outcome.content}`.trim(),
+        status: "denied",
+      };
     case "failed":
-      return `Error: ${outcome.content}`;
+      return { content: `Error: ${outcome.content}`, status: "failed" };
   }
 }

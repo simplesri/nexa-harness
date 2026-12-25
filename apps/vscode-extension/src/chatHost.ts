@@ -2305,6 +2305,9 @@ export class ChatHost implements WebviewViewProvider {
             tailChars: settings.context.toolResultTailChars,
           },
           repeatReadLimit: settings.context.repeatReadLimit,
+          nudgeAfterSteps: settings.context.nudgeAfterSteps,
+          renudgeEvery: settings.context.renudgeEvery,
+          maxNoProgressSteps: settings.context.maxNoProgressSteps,
           onChunk: (chunk) => consume(chunk, true),
           onStep: (record) => {
             this.#appendRunEventIfPossible({
@@ -2385,6 +2388,11 @@ export class ChatHost implements WebviewViewProvider {
         ) {
           this.#emitBudgetExhausted(result.budgetResource);
           const note = `\n\n_Stopped: the ${BUDGET_RESOURCE_LABELS[result.budgetResource]} was reached. Adjust it in Settings â€º Budgets, then send another message to continue._`;
+          activeTurn.text += note;
+          pendingText += note;
+        } else if (result.stopReason === "no-progress") {
+          const note =
+            "\n\n_Stopped early: the last few steps repeated the same reads without new findings. Send a more specific instruction, or raise **No-progress steps before stop** in Config > Context._";
           activeTurn.text += note;
           pendingText += note;
         }

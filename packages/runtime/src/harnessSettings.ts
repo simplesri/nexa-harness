@@ -48,6 +48,9 @@ export const HARNESS_PREFERENCE_KEYS = [
   "context.toolResultHeadChars",
   "context.toolResultTailChars",
   "context.repeatReadLimit",
+  "context.nudgeAfterSteps",
+  "context.renudgeEvery",
+  "context.maxNoProgressSteps",
   "context.commandHeadChars",
   "context.commandTailChars",
   "context.commandTimeoutSeconds",
@@ -151,6 +154,33 @@ export const HARNESS_PREFERENCE_DESCRIPTORS: readonly HarnessPreferenceDescripto
       description:
         "An identical read/search repeated beyond this many times in one turn is replaced by an 'unchanged' note instead of re-sending the result. 0 keeps every read.",
       spec: num(0, 10, 1),
+    },
+    {
+      key: "context.nudgeAfterSteps",
+      section: "context",
+      field: "nudgeAfterSteps",
+      label: "Steps before a no-edit nudge",
+      description:
+        "Steps without a successful file change before the agent is reminded to commit or report. 0 disables the reminder.",
+      spec: num(0, 100, 8),
+    },
+    {
+      key: "context.renudgeEvery",
+      section: "context",
+      field: "renudgeEvery",
+      label: "Steps between nudges",
+      description:
+        "Steps between repeated no-edit reminders while the agent still has not changed a file.",
+      spec: num(1, 50, 6),
+    },
+    {
+      key: "context.maxNoProgressSteps",
+      section: "context",
+      field: "maxNoProgressSteps",
+      label: "No-progress steps before stop",
+      description:
+        "Consecutive steps with no forward progress (a stuck read loop) before the turn stops early with its partial findings. 0 disables the stop.",
+      spec: num(0, 50, 3),
     },
     {
       key: "budget.maxTurnSeconds",
@@ -472,6 +502,9 @@ export interface EffectiveHarnessSettings {
     readonly toolResultHeadChars: number;
     readonly toolResultTailChars: number;
     readonly repeatReadLimit: number;
+    readonly nudgeAfterSteps: number;
+    readonly renudgeEvery: number;
+    readonly maxNoProgressSteps: number;
     readonly commandHeadChars: number;
     readonly commandTailChars: number;
     readonly commandTimeoutSeconds: number;
@@ -550,6 +583,9 @@ export function resolveHarnessSettings(
       toolResultHeadChars: n("context.toolResultHeadChars"),
       toolResultTailChars: n("context.toolResultTailChars"),
       repeatReadLimit: n("context.repeatReadLimit"),
+      nudgeAfterSteps: n("context.nudgeAfterSteps"),
+      renudgeEvery: n("context.renudgeEvery"),
+      maxNoProgressSteps: n("context.maxNoProgressSteps"),
       commandHeadChars: n("context.commandHeadChars"),
       commandTailChars: n("context.commandTailChars"),
       commandTimeoutSeconds: n("context.commandTimeoutSeconds"),

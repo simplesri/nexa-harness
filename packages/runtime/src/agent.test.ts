@@ -27,11 +27,14 @@ interface ScriptedStep {
 
 function scripted(steps: readonly ScriptedStep[]): ToolCallingConversation & {
   readonly results: ToolResultMessage[][];
+  readonly userNotes: string[];
 } {
   let index = 0;
   const results: ToolResultMessage[][] = [];
+  const userNotes: string[] = [];
   return {
     results,
+    userNotes,
     async *step() {
       const step = steps[Math.min(index, steps.length - 1)]!;
       index += 1;
@@ -40,6 +43,9 @@ function scripted(steps: readonly ScriptedStep[]): ToolCallingConversation & {
     },
     addToolResults(batch) {
       results.push([...batch]);
+    },
+    addUserMessage(content) {
+      userNotes.push(content);
     },
   };
 }
@@ -207,6 +213,9 @@ describe("runAgentLoop", () => {
       executor: executor(() => ({ status: "succeeded", content: "" })),
       signal: new AbortController().signal,
       maxSteps: settings.budget.maxAgentSteps,
+      // The no-progress governor would stop this repeated-read loop early; this
+      // test is about the step cap, so disable it.
+      maxNoProgressSteps: 0,
     });
     expect(result).toMatchObject({ stopReason: "max-steps", steps: 27 });
   });
@@ -300,6 +309,70 @@ describe("runAgentLoop", () => {
     });
     expect(conversation.results[0]?.[1]?.content).toBe("same");
     expect(result.usage.repeatedReads).toBe(0);
+  });
+
+  it("stops with no-progress when a turn keeps re-reading unchanged", async () => {
+    const conversation = scripted([
+      {
+        chunks: [],
+        calls: [{ id: "c", name: "read_file", args: { path: "a.ts" } }],
+      },
+    ]);
+    const result = await runAgentLoop(conversation, {
+      executor: executor(() => ({ status: "succeeded", content: "same" })),
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      // First read is new evidence; the second is collapsed to a note; the
+      // third, fourth and fifth are no-progress. Stops before the 6th request.
+      maxNoProgressSteps: 3,
+    });
+    expect(result.stopReason).toBe("no-progress");
+    expect(result.steps).toBeLessThan(6);
+    expect(result.usage.repeatedReads).toBeGreaterThan(0);
+  });
+
+  it("resets no-progress when a step produces new evidence (a new file)", async () => {
+    const conversation = scripted([
+      { chunks: [], calls: [{ id: "c", name: "read_file", args: { path: "a.ts" } }] },
+      { chunks: [], calls: [{ id: "c", name: "read_file", args: { path: "a.ts" } }] },
+      { chunks: [], calls: [{ id: "c", name: "read_file", args: { path: "b.ts" } }] },
+      { chunks: [{ text: "done" }], calls: [] },
+    ]);
+    const result = await runAgentLoop(conversation, {
+      executor: executor((call) => ({
+        status: "succeeded",
+        content: `content of ${String(call.args["path"])}`,
+      })),
+      signal: new AbortController().signal,
+      maxSteps: 10,
+      maxNoProgressSteps: 2,
+    });
+    // a.ts (new), a.ts (repeat -> no progress), b.ts (new -> reset), then done.
+    expect(result.stopReason).toBe("completed");
+  });
+
+  it("nudges the model after many steps with no file change", async () => {
+    const conversation = scripted([
+      {
+        chunks: [],
+        calls: [{ id: "c", name: "read_file", args: { path: "a.ts" } }],
+      },
+    ]);
+    const result = await runAgentLoop(conversation, {
+      executor: executor((call) => ({
+        status: "succeeded",
+        content: `file ${call.args["path"]}`,
+      })),
+      signal: new AbortController().signal,
+      maxSteps: 4,
+      nudgeAfterSteps: 2,
+      renudgeEvery: 2,
+      maxNoProgressSteps: 0,
+      repeatReadLimit: 0,
+    });
+    expect(result.stopReason).toBe("max-steps");
+    expect(conversation.userNotes.length).toBeGreaterThan(0);
+    expect(conversation.userNotes[0]).toMatch(/no file has been changed/u);
   });
 });
 

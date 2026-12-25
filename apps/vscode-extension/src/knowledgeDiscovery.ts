@@ -1235,6 +1235,10 @@ export class KnowledgeDiscoveryRunner {
         signal: active.controller.signal,
         maxSteps: active.currentBudget.maxSteps,
         governor,
+        // Discovery is a deliberate long-running scan governed by its own
+        // budgets; the agent progress governor must not stop it early.
+        nudgeAfterSteps: 0,
+        maxNoProgressSteps: 0,
         onChunk: (chunk) => onChunk(chunk, mainUsage),
         onInvalidCall: () =>
           this.#options.logger.log("warn", "knowledge.discovery.tool.invalid"),
@@ -1302,7 +1306,9 @@ export class KnowledgeDiscoveryRunner {
       -MAX_STORED_TEXT_CHARS,
     );
     return {
-      stop: result.stopReason,
+      // Discovery runs with the progress governor disabled, so "no-progress"
+      // cannot occur here; map it defensively to the step limit.
+      stop: result.stopReason === "no-progress" ? "max-steps" : result.stopReason,
       ...(result.budgetResource === undefined
         ? {}
         : { budgetResource: result.budgetResource }),
@@ -1343,6 +1349,9 @@ export class KnowledgeDiscoveryRunner {
         signal: controller.signal,
         maxSteps: budget.maxSteps,
         governor,
+        // Salvage pass is bounded by its own flush budget.
+        nudgeAfterSteps: 0,
+        maxNoProgressSteps: 0,
         onChunk: (chunk) => {
           if (chunk.usage !== undefined)
             this.#recordUsage(active, chunk.usage, usageState);

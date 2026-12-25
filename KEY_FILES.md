@@ -12,6 +12,7 @@ Quick navigation for developers. See [the coding-assistant symbol map](CODEMAP.m
 - [Token efficiency & runaway-turn roadmap](DOCS/ROADMAPS/Nexa-Token-Efficiency-and-Runaway-Turn-Roadmap.md) — consolidated context/token audit, repeated-read root cause, and phased fixes; and the [Flex Chat fix roadmap](DOCS/ROADMAPS/FlexChat-Token-Efficiency-and-Runaway-Fix-Roadmap.md) for the sibling repo.
 - [Deferred design inventory](DOCS/DIFFERED/Nexa-Design-Deferred-Items.md) — cross-check of design topics and future work.
 - [Local Script Toolbox](DOCS/DESIGN/TOOLING/Local-Scripts-Simple-Design.md), [publisher script signing know-how](DOCS/KNOW-HOW/Publisher-Script-Signing-and-Key-Management.md) and [toolbox deferred work](DOCS/DIFFERED/Local-Script-Toolbox-Deferred.md) — toolbox phases, release signing, key rotation, revocation and what is not built yet.
+- [Agent loop surface & prompt maintenance](DOCS/KNOW-HOW/Agent-Loop-Surface-and-Prompt-Maintenance.md) — the full inventory of what the loop touches (tools, MCP, skills, memory, OKF, tool search, scripts, LLM settings) and how to maintain the prompts (skills/memory/OKF) without busting the prompt cache.
 - [Script release CLI](tools/script-release/cli.mjs) and [example scripts](tools/script-release/example-scripts/) — publisher `keygen`/`sign`/`verify` and the initial three scripts.
 - [Development logs](DOCS/DEV_LOG/) — phase/slice history and exact validation results.
 

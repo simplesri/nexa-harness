@@ -506,6 +506,8 @@ export const MAX_KNOWLEDGE_QUERY_CHARS = 256;
 export const MAX_KNOWLEDGE_TARGET_CHARS = 200;
 export const MAX_KNOWLEDGE_LIST_ENTRIES = 1_000;
 export const MAX_KNOWLEDGE_SEARCH_HITS = 50;
+export const MAX_KNOWLEDGE_GRAPH_NODES = 500;
+export const MAX_KNOWLEDGE_GRAPH_EDGES = 2_000;
 const knowledgePathSchema = z.string().min(1).max(MAX_KNOWLEDGE_PATH_CHARS);
 const knowledgeTagsSchema = z.array(z.string().min(1).max(64)).max(50);
 
@@ -538,6 +540,31 @@ export const knowledgeSearchHitSchema = z
   })
   .strict();
 export type KnowledgeSearchHitView = z.infer<typeof knowledgeSearchHitSchema>;
+
+/** One note in the Knowledge tab link graph; derived on demand, never stored. */
+export const knowledgeGraphNodeSchema = z
+  .object({
+    scope: z.enum(KNOWLEDGE_SCOPES),
+    path: knowledgePathSchema,
+    title: z.string().max(300).optional(),
+    type: z.string().max(64).optional(),
+    tags: knowledgeTagsSchema,
+    linksOut: z.number().int().nonnegative().max(1_000),
+    linksIn: z.number().int().nonnegative().max(10_000),
+  })
+  .strict();
+export type KnowledgeGraphNodeView = z.infer<typeof knowledgeGraphNodeSchema>;
+
+/** One internal Markdown link edge; `broken` when no note exists at target. */
+export const knowledgeGraphEdgeSchema = z
+  .object({
+    scope: z.enum(KNOWLEDGE_SCOPES),
+    source: knowledgePathSchema,
+    target: knowledgePathSchema,
+    broken: z.boolean(),
+  })
+  .strict();
+export type KnowledgeGraphEdgeView = z.infer<typeof knowledgeGraphEdgeSchema>;
 
 export const knowledgeDiscoveryProgressSchema = z
   .object({
@@ -716,6 +743,13 @@ export const webviewMessageSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("knowledge.list"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.graph"),
       requestId: uuidSchema,
       scope: z.enum(KNOWLEDGE_SCOPES),
     })
@@ -1350,6 +1384,25 @@ export const runtimeEventSchema = z.discriminatedUnion("type", [
       entries: z
         .array(knowledgeListEntrySchema)
         .max(MAX_KNOWLEDGE_LIST_ENTRIES),
+      total: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+      available: z.boolean(),
+      message: z.string().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("knowledge.graph.result"),
+      requestId: uuidSchema,
+      scope: z.enum(KNOWLEDGE_SCOPES),
+      ok: z.boolean(),
+      reason: z.string().max(64).optional(),
+      nodes: z
+        .array(knowledgeGraphNodeSchema)
+        .max(MAX_KNOWLEDGE_GRAPH_NODES),
+      edges: z
+        .array(knowledgeGraphEdgeSchema)
+        .max(MAX_KNOWLEDGE_GRAPH_EDGES),
       total: z.number().int().nonnegative(),
       truncated: z.boolean(),
       available: z.boolean(),

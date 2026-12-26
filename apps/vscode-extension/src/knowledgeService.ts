@@ -7,6 +7,7 @@ import {
   formatKnowledgeSearchResult,
   knowledgeTelemetryRecord,
   resolveKnowledgeLocation,
+  type KnowledgeGraphResult,
   type KnowledgeListResult,
   type KnowledgeReadResult,
   type KnowledgeSaveResult,
@@ -434,6 +435,49 @@ export class KnowledgeToolService implements KnowledgeToolPort {
         reason: "io-error",
         scope,
         entries: [],
+        total: 0,
+        truncated: false,
+        durationMs,
+      };
+    }
+  }
+
+  /**
+   * Derives one scope's OKF link graph for the Knowledge tab: nodes are the
+   * scope notes, edges are their internal Markdown links (broken links kept
+   * and flagged). Reads through the same contained boundary as `list`;
+   * nothing is persisted or indexed.
+   */
+  async graph(scope: KnowledgeScope): Promise<KnowledgeGraphResult> {
+    const started = this.#now();
+    try {
+      const result = await this.#serviceFor("ui").graph({ scope });
+      this.#emit("knowledge.ui.refresh", {
+        operation: "graph",
+        scope,
+        count: result.nodes.length,
+        durationMs: result.durationMs,
+        status: result.ok ? "ok" : (result.reason ?? "failed"),
+        source: "ui",
+        ...(result.ok ? {} : { errorCode: result.reason ?? "failed" }),
+      });
+      return result;
+    } catch {
+      const durationMs = Math.max(0, Math.round(this.#now() - started));
+      this.#emit("knowledge.error", {
+        operation: "graph",
+        scope,
+        durationMs,
+        status: "failed",
+        source: "ui",
+        errorCode: "knowledge.graph.exception",
+      });
+      return {
+        ok: false,
+        reason: "io-error",
+        scope,
+        nodes: [],
+        edges: [],
         total: 0,
         truncated: false,
         durationMs,

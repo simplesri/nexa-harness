@@ -1689,3 +1689,74 @@ code.mcp-detail {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.knowledge-graph {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.knowledge-graph-scroll {
+  overflow: auto;
+  max-height: 520px;
+  border: 1px solid var(--nexa-border, #3c3c3c);
+  border-radius: 8px;
+  background: var(--nexa-surface, transparent);
+  padding: 4px;
+}
+.knowledge-graph-edge {
+  fill: none;
+  stroke: var(--vscode-editor-foreground, #cccccc);
+  stroke-opacity: 0.35;
+  stroke-width: 1.5;
+}
+.knowledge-graph-edge.active {
+  stroke: var(--vscode-focusBorder, #007fd4);
+  stroke-opacity: 0.9;
+  stroke-width: 2;
+}
+.knowledge-graph-arrow {
+  fill: var(--vscode-editor-foreground, #cccccc);
+  fill-opacity: 0.5;
+}
+.knowledge-graph-node {
+  cursor: pointer;
+  outline: none;
+}
+.knowledge-graph-node .knowledge-graph-box {
+  fill: var(--vscode-sideBar-background, transparent);
+  stroke: var(--vscode-editor-foreground, #cccccc);
+  stroke-opacity: 0.4;
+  stroke-width: 1;
+}
+.knowledge-graph-node:hover .knowledge-graph-box,
+.knowledge-graph-node:focus-visible .knowledge-graph-box {
+  stroke: var(--vscode-focusBorder, #007fd4);
+  stroke-opacity: 1;
+  stroke-width: 1.6;
+}
+.knowledge-graph-node.selected .knowledge-graph-box {
+  stroke: var(--vscode-focusBorder, #007fd4);
+  stroke-opacity: 1;
+  stroke-width: 2;
+  fill: var(--vscode-list-activeSelectionBackground, rgba(0, 127, 212, 0.2));
+}
+.knowledge-graph-node.has-broken .knowledge-graph-box {
+  stroke-dasharray: 4 2;
+  stroke: var(--vscode-inputValidation-warningBorder, #cca700);
+  stroke-opacity: 0.9;
+}
+.knowledge-graph-label {
+  fill: var(--vscode-editor-foreground, #cccccc);
+  font-size: 11px;
+  pointer-events: none;
+  user-select: none;
+}
+.knowledge-graph-broken ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  max-height: 180px;
+  overflow: auto;
+}
+.knowledge-graph-broken code {
+  word-break: break-all;
+}

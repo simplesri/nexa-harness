@@ -36,8 +36,8 @@ importers:
   apps/vscode-extension:
     dependencies:
       '@nexa-commons/sdk':
-        specifier: git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088
-        version: git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088
+        specifier: git+https://github.com/simplesri/nexa-commons.git#477de46885fa58b81909264b01b6919c8642b776
+        version: git+https://github.com/simplesri/nexa-commons.git#477de46885fa58b81909264b01b6919c8642b776
       '@nexa-harness/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime
@@ -98,8 +98,8 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@langchain/core@1.5.6(openai@7.80.0(zod@4.1.13)))
       '@nexa-commons/sdk':
-        specifier: git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088
-        version: git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088
+        specifier: git+https://github.com/simplesri/nexa-commons.git#477de46885fa58b81909264b01b6919c8642b776
+        version: git+https://github.com/simplesri/nexa-commons.git#477de46885fa58b81909264b01b6919c8642b776
       zod:
         specifier: 4.1.13
         version: 4.1.13
@@ -372,8 +372,8 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.5.6
 
-  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088':
-    resolution: {commit: df334d57f24971afd28c171295c0cd3db9712088, repo: https://github.com/simplesri/nexa-commons.git, type: git}
+  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#477de46885fa58b81909264b01b6919c8642b776':
+    resolution: {commit: 477de46885fa58b81909264b01b6919c8642b776, repo: https://github.com/simplesri/nexa-commons.git, type: git}
     version: 0.1.0
 
   '@oxc-project/types@0.163.0':
@@ -1497,7 +1497,7 @@ snapshots:
       - undici
       - ws
 
-  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#df334d57f24971afd28c171295c0cd3db9712088':
+  '@nexa-commons/sdk@git+https://github.com/simplesri/nexa-commons.git#477de46885fa58b81909264b01b6919c8642b776':
     dependencies:
       yaml: 2.9.1
       zod: 4.1.13

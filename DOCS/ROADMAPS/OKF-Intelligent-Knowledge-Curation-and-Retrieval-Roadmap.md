@@ -146,7 +146,7 @@ The prompt condition is tightened in Phase 2 so it is not rendered when knowledg
 | Manual **Curate Knowledge** action (review/apply) in the Knowledge tab | Optional addendum §8.2 work; adds protocol, UI and task-runner wiring. Revisit after measured curation quality issues or user request. |
 | Semantic decision telemetry (`KnowledgeDecisionReport` skip/conflict enums) and Supervisor fields | Optional addendum §11.2 best-effort reporting; runtime-observed operations are already instrumented. Revisit when structured reports can ride existing task results without a fourth tool. |
 | Paired live-LLM evaluation suite (retrieval on/off) | Requires consent, cost and isolated fixtures; manual acceptance in Phase 3 is sufficient for this increment. |
-| Knowledge link graph UI (prior roadmap Phase 5) | Separate visualization initiative; not required for curation/retrieval behavior. |
+| Knowledge link graph UI (prior roadmap Phase 5) | Implemented 25 December 2026: on-demand link graph in the Knowledge tab (List/Graph toggle), derived by commons `KnowledgeService.graph` (`graph.ts`: `resolveConceptLink`, `extractConceptLinks`, `buildKnowledgeGraph`), shown as an SVG column layout with broken-link flags; shared by Flex Chat. |
 | Flex Chat, Agent Nexus and NexaCommons changes | Outside the decided scope. Note for commons: the exported `KNOWLEDGE_PROMPT_FRAGMENT` in `@nexa-commons/sdk/knowledge` still holds the old simplified-design prompt text and is unused by Nexa Harness; clean it up or replace it when commons is next touched. |
 
 ---

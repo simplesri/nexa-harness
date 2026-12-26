@@ -34,6 +34,8 @@ import {
   SNAPSHOT_MESSAGE_LIMIT,
   catalogTitle,
   mcpLaunchSummary,
+  MAX_KNOWLEDGE_GRAPH_EDGES,
+  MAX_KNOWLEDGE_GRAPH_NODES,
   agentToolDefinitions,
   ATTACHMENT_LIMITS,
   BUDGET_RESOURCE_LABELS,
@@ -1431,6 +1433,9 @@ export class ChatHost implements WebviewViewProvider {
         case "knowledge.list":
           await this.#handleKnowledgeList(webview, message);
           return;
+        case "knowledge.graph":
+          await this.#handleKnowledgeGraph(webview, message);
+          return;
         case "knowledge.search":
           await this.#handleKnowledgeSearch(webview, message);
           return;
@@ -1718,6 +1723,60 @@ export class ChatHost implements WebviewViewProvider {
       truncated: result.truncated,
       available: true,
       ...(result.ok ? {} : { message: "Knowledge could not be listed." }),
+    });
+  }
+
+  async #handleKnowledgeGraph(
+    webview: Webview,
+    message: MessageOf<"knowledge.graph">,
+  ): Promise<void> {
+    const gate = this.#knowledgeScopeAvailability(message.scope);
+    if (!gate.ok) {
+      await this.#post(webview, {
+        type: "knowledge.graph.result",
+        requestId: message.requestId,
+        scope: message.scope,
+        ok: false,
+        reason: gate.reason,
+        nodes: [],
+        edges: [],
+        total: 0,
+        truncated: false,
+        available: false,
+        message: gate.message,
+      });
+      return;
+    }
+    const result = await this.#knowledge.graph(message.scope);
+    const nodes = result.nodes.slice(0, MAX_KNOWLEDGE_GRAPH_NODES);
+    const edges = result.edges.slice(0, MAX_KNOWLEDGE_GRAPH_EDGES);
+    await this.#post(webview, {
+      type: "knowledge.graph.result",
+      requestId: message.requestId,
+      scope: message.scope,
+      ok: result.ok,
+      ...(result.reason === undefined ? {} : { reason: result.reason }),
+      nodes: nodes.map((node) => ({
+        scope: node.scope,
+        path: node.path,
+        ...(node.title === undefined
+          ? {}
+          : { title: node.title.slice(0, 300) }),
+        ...(node.type === undefined ? {} : { type: node.type.slice(0, 64) }),
+        tags: this.#sanitizeTags(node.tags),
+        linksOut: Math.min(node.linksOut, 1_000),
+        linksIn: Math.min(node.linksIn, 10_000),
+      })),
+      edges: edges.map((edge) => ({
+        scope: edge.scope,
+        source: edge.source,
+        target: edge.target,
+        broken: edge.broken,
+      })),
+      total: result.total,
+      truncated: result.truncated || nodes.length < result.nodes.length || edges.length < result.edges.length,
+      available: true,
+      ...(result.ok ? {} : { message: "Knowledge graph could not be built." }),
     });
   }
 

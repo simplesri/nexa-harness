@@ -404,4 +404,50 @@ describe("KnowledgeToolService UI operations", () => {
       rmSync(other, { recursive: true, force: true });
     }
   });
+
+  it("derives the scope link graph from the notes on disk with broken links flagged", async () => {
+    const port = service();
+    await port.saveForUi({
+      scope: "project",
+      path: "overview.md",
+      content: `${NOTE}\nSee [Rules](rules.md), [Deep](nested/deep.md) and [Gone](gone.md).`,
+      expectedRevision: undefined,
+      reason: undefined,
+    });
+    await port.saveForUi({
+      scope: "project",
+      path: "rules.md",
+      content: NOTE.replace("File upload validation", "Rules") + "\nSee [Deep](nested/deep.md).",
+      expectedRevision: undefined,
+      reason: undefined,
+    });
+    await port.saveForUi({
+      scope: "project",
+      path: "nested/deep.md",
+      content: NOTE.replace("File upload validation", "Deep"),
+      expectedRevision: undefined,
+      reason: undefined,
+    });
+    const graph = await port.graph("project");
+    expect(graph.ok).toBe(true);
+    expect(graph.total).toBe(3);
+    const byPath = new Map(graph.nodes.map((node) => [node.path, node]));
+    expect(byPath.get("overview.md")?.title).toBe("File upload validation");
+    expect(byPath.get("overview.md")?.linksOut).toBe(2);
+    expect(byPath.get("nested/deep.md")?.linksIn).toBe(2);
+    expect(graph.edges).toEqual(
+      expect.arrayContaining([
+        { scope: "project", source: "overview.md", target: "rules.md", broken: false },
+        { scope: "project", source: "overview.md", target: "nested/deep.md", broken: false },
+        { scope: "project", source: "overview.md", target: "gone.md", broken: true },
+      ]),
+    );
+    expect(emitted("knowledge.ui.refresh").at(-1)).toMatchObject({
+      operation: "graph",
+      scope: "project",
+      count: 3,
+      status: "ok",
+      source: "ui",
+    });
+  });
 });

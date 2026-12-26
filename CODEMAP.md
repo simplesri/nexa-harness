@@ -317,9 +317,13 @@ Execution-event mechanics live in NexaCommons `@nexa-commons/sdk/execution-event
 - `replyStats`, `ReplyStats`, `formatDuration`, `turnSummary` — model · duration · tokens · lines · code blocks · files referenced · files changed (+/−) · commands; unknown parts are omitted.
 - Tests: `src/turnSummary.test.ts`, `src/replySections.test.ts`.
 
-### `src/KnowledgePanel.tsx`, `src/KnowledgeEditor.tsx`, `src/KnowledgePreview.tsx`
+### `src/KnowledgePanel.tsx`, `src/KnowledgeEditor.tsx`, `src/KnowledgePreview.tsx`, `src/KnowledgeGraph.tsx`, `src/knowledgeGraphLayout.ts`
 
 - `KnowledgePanel({ config, full? })` — Project/User scope, search/list/reader, Monaco edit/save with revision handling; discovery dialog chooses mode, target and per-run budget (`knowledge` dedicated limits or `standard` Agent limits) and shows the effective numbers; progress shows factual counts, measured input/output tokens, steps/tool calls, segment, save/flush message and a 10-line transient reasoning window; after partial/cancel/failed the checkpoint offers **Continue +N steps** or **Continue until complete**; **Stop & save findings** requests the bounded salvage pass. Helpers `numberPreference`, `formatNumber`, `formatDurationSeconds`, `elapsedLabel`.
+
+
+- `KnowledgeGraph({ nodes, edges, truncated, selectedPath, onOpen })` - dependency-free SVG link graph: columns by link depth, curved edges with arrow markers, hover/selection highlighting, keyboard-activatable nodes (Enter/Space), broken-link list, truncation note. Layout comes from `layoutKnowledgeGraph(nodes, edges)` (pure; BFS from root nodes, deterministic rows).
+- Tests: `src/knowledgeGraphLayout.test.ts`.
 
 ### `src/History.tsx`, `src/MessageContent.tsx`, `src/types.ts`
 

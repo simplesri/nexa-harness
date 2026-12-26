@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import {
   type KnowledgeDiscoveryProgressView,
+  type KnowledgeGraphEdgeView,
+  type KnowledgeGraphNodeView,
   type KnowledgeListEntryView,
   type KnowledgeSearchHitView,
   type KnowledgeSourceRootState,
@@ -8,6 +10,7 @@ import {
 } from "@nexa-harness/runtime/protocol";
 import { send, subscribe } from "./bridge.js";
 import { KnowledgeEditor } from "./KnowledgeEditor.js";
+import { KnowledgeGraph } from "./KnowledgeGraph.js";
 import { KnowledgePreview } from "./KnowledgePreview.js";
 import { ReasoningBlock } from "./TurnParts.js";
 import type { ConfigurationState } from "./types.js";
@@ -210,8 +213,22 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
   const [sourceState, setSourceState] = useState<
     KnowledgeSourceRootState | undefined
   >(undefined);
+  const [viewMode, setViewMode] = useState<"list" | "graph">("list");
+  const [graph, setGraph] = useState<
+    | {
+        readonly nodes: readonly KnowledgeGraphNodeView[];
+        readonly edges: readonly KnowledgeGraphEdgeView[];
+        readonly total: number;
+        readonly truncated: boolean;
+        readonly available: boolean;
+      }
+    | undefined
+  >(undefined);
+  const [graphLoading, setGraphLoading] = useState(false);
+  const [graphError, setGraphError] = useState<string | undefined>(undefined);
 
   const listRequestRef = useRef("");
+  const graphRequestRef = useRef("");
   const searchRequestRef = useRef("");
   const readRequestRef = useRef("");
   const saveRequestRef = useRef("");
@@ -282,6 +299,14 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
     return window.confirm(
       "Discard unsaved changes to this knowledge document?",
     );
+  }
+
+  function requestGraph(): void {
+    const requestId = crypto.randomUUID();
+    graphRequestRef.current = requestId;
+    setGraphLoading(true);
+    setGraphError(undefined);
+    send({ type: "knowledge.graph", requestId, scope: scopeRef.current });
   }
 
   function requestList(showRefreshing: boolean): void {
@@ -496,6 +521,12 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
     send({ type: "knowledge.sourceRoot.clear" });
   }
 
+  // The graph is derived on demand from disk whenever it is shown or the scope changes.
+  useEffect(() => {
+    if (!config.ready || viewMode !== "graph") return;
+    requestGraph();
+  }, [config.ready, scope, viewMode]);
+
   // Keep elapsed time moving while a discovery run is active.
   useEffect(() => {
     if (!discoveryActive) return;
@@ -506,6 +537,27 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
   useEffect(() => {
     const handle = (event: RuntimeEvent): void => {
       switch (event.type) {
+        case "knowledge.graph.result": {
+          if (event.requestId !== graphRequestRef.current) return;
+          setGraphLoading(false);
+          if (event.ok) {
+            setGraph({
+              nodes: event.nodes,
+              edges: event.edges,
+              total: event.total,
+              truncated: event.truncated,
+              available: event.available,
+            });
+            setGraphError(undefined);
+          } else {
+            setGraph(undefined);
+            setGraphError(
+              event.message ??
+                `Knowledge graph is unavailable (${event.reason ?? "error"}).`,
+            );
+          }
+          return;
+        }
         case "knowledge.list.result": {
           if (event.requestId !== listRequestRef.current) return;
           setListLoading(false);
@@ -707,6 +759,43 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
   const trimmedQuery = query.trim();
   const searching = trimmedQuery !== "";
 
+  function renderGraphPane(): ReactElement {
+    return (
+      <div className="knowledge-list-pane">
+        <div className="knowledge-toolbar">
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={graphLoading}
+            title="Re-derive the link graph from the notes on disk"
+            onClick={requestGraph}
+          >
+            {graphLoading ? "Building�?�" : "Refresh graph"}
+          </button>
+        </div>
+        {graphLoading && graph === undefined && (
+          <p className="field-hint">Reading notes for the graph�?�</p>
+        )}
+        {graphError !== undefined && (
+          <p className="field-error" role="alert">
+            {graphError}
+          </p>
+        )}
+        {graph !== undefined && (
+          <KnowledgeGraph
+            nodes={graph.nodes}
+            edges={graph.edges}
+            truncated={graph.truncated}
+            selectedPath={doc?.path}
+            onOpen={(path) =>
+              loadDocument({ scope: scopeRef.current, path }, true)
+            }
+          />
+        )}
+      </div>
+    );
+  }
+
   function renderList(): ReactElement {
     if (!config.ready)
       return (
@@ -714,6 +803,7 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
           Knowledge becomes available after publisher configuration is ready.
         </p>
       );
+    if (viewMode === "graph") return renderGraphPane();
     return (
       <div className="knowledge-list-pane">
         <div className="knowledge-toolbar">
@@ -1416,6 +1506,28 @@ export function KnowledgePanel({ config, full = false }: KnowledgePanelProps) {
               onClick={() => changeScope("user")}
             >
               User
+            </button>
+          </div>
+          <div
+            className="knowledge-scopes"
+            role="group"
+            aria-label="Knowledge view"
+          >
+            <button
+              type="button"
+              className={viewMode === "list" ? "nav-button active" : "nav-button"}
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              className={viewMode === "graph" ? "nav-button active" : "nav-button"}
+              aria-pressed={viewMode === "graph"}
+              onClick={() => setViewMode("graph")}
+            >
+              Graph
             </button>
           </div>
           {!full && showFullView && (
